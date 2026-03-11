@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""
+midi-shimmer-tui - Terminal UI for midi-shimmer
+
+Keys:
+  ↑/↓ or j/k  - Select preset
+  Enter/Space  - Load preset
+  d            - Toggle Dragonfly Reverb window
+  r            - Restart FluidSynth
+  q/Esc        - Quit (leaves audio running)
+  Q            - Quit and stop all
+"""
+
+import curses
+import os
+import subprocess
+import threading
+import time
+import signal
+import sys
+
+PRESET_DIR = os.path.expanduser("~/.config/midi-studio/presets")
+NANO_PORT = "24:0"
+
+# nanoKONTROL2 CCs
+CC_PREV = 43
+CC_NEXT = 44
+
+
+class MidiStudio:
+    def __init__(self):
+        self.presets = []
+        self.current = 0
+        self.active_preset = -1
+        self.midi_activity = []
+        self.status = "Initialisiere..."
+        self.fluid_running = False
+        self.dragon_running = False
+        self.nano_running = False
+        self.lock = threading.Lock()
+        self.running = True
+        self.last_note = ""
+        self.note_count = 0
+
+    def load_presets(self):
+        self.presets = []
+        if not os.path.isdir(PRESET_DIR):
+            return
+        for f in sorted(os.listdir(PRESET_DIR)):
+            if not f.endswith(".conf"):
+                continue
+            path = os.path.join(PRESET_DIR, f)
+            conf = {}
+            with open(path) as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    conf[k.strip()] = v.strip().strip('"')
+            self.presets.append({
+                "file": f[:-5],
+                "name": conf.get("PRESET_NAME", f[:-5]),
+                "program": int(conf.get("GM_PROGRAM", 0)),
+                "gain": conf.get("GAIN", "0.6"),
+                "reverb_room": conf.get("REVERB_ROOM", "0.9"),
+                "reverb_level": conf.get("REVERB_LEVEL", "0.7"),
+                "chorus_nr": conf.get("CHORUS_NR", "5"),
+                "chorus_level": conf.get("CHORUS_LEVEL", "0.6"),
+            })
+
+    def check_status(self):
+        while self.running:
+            try:
+                ps = subprocess.check_output(
+                    ["ps", "aux"], text=True, timeout=3
+                )
+                with self.lock:
+                    self.fluid_running = "shimmer-fluid" in ps
+                    self.dragon_running = "DragonflyHallReverb" in ps
+                conn = subprocess.check_output(
+                    ["aconnect", "-l"], text=True, timeout=3
+                )
+                with self.lock:
+                    self.nano_running = "nanoKONTROL2" in conn
+                    s90 = "YAMAHA S90 ES" in conn
+                    scarlett = "Scarlett" in conn or True  # check aplay
+                if self.fluid_running and s90:
+                    with self.lock:
+                        self.status = "Bereit"
+                elif not self.fluid_running:
+                    with self.lock:
+                        self.status = "FluidSynth nicht gestartet"
+                elif not s90:
+                    with self.lock:
+                        self.status = "S90ES nicht verbunden (USB pruefen!)"
+            except Exception:
+                pass
+            time.sleep(2)
+
+    def listen_midi(self):
+        """Listen for MIDI events from S90ES for activity display."""
+        try:
+            proc = subprocess.Popen(
+                ["aseqdump", "-p", "32:0"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            for line in proc.stdout:
+                if not self.running:
+                    proc.kill()
+                    break
+                line = line.strip()
+                if "Note on" in line:
+                    with self.lock:
+                        self.note_count += 1
+                        try:
+                            parts = line.split("note")[1].split(",")
+                            note = parts[0].strip()
+                            vel = parts[1].split("velocity")[1].strip() if "velocity" in parts[1] else ""
+                            self.last_note = f"{note} vel:{vel}"
+                        except (IndexError, ValueError):
+                            self.last_note = "..."
+                        self.midi_activity.append(("NOTE", time.time()))
+                        if len(self.midi_activity) > 20:
+                            self.midi_activity.pop(0)
+                elif "Control change" in line:
+                    with self.lock:
+                        self.midi_activity.append(("CC", time.time()))
+                        if len(self.midi_activity) > 20:
+                            self.midi_activity.pop(0)
+        except Exception:
+            pass
+
+    def listen_nano(self):
+        """Listen for nanoKONTROL2 transport buttons."""
+        try:
+            proc = subprocess.Popen(
+                ["aseqdump", "-p", NANO_PORT],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            for line in proc.stdout:
+                if not self.running:
+                    proc.kill()
+                    break
+                if "Control change" not in line or "value 0" in line:
+                    continue
+                try:
+                    cc = int(line.split("controller")[1].split(",")[0].strip())
+                except (IndexError, ValueError):
+                    continue
+                if cc == CC_NEXT:
+                    with self.lock:
+                        self.current = (self.current + 1) % len(self.presets)
+                    self.activate_preset()
+                elif cc == CC_PREV:
+                    with self.lock:
+                        self.current = (self.current - 1) % len(self.presets)
+                    self.activate_preset()
+        except Exception:
+            pass
+
+    def get_fluid_port(self):
+        try:
+            out = subprocess.check_output(["aconnect", "-l"], text=True)
+            for line in out.splitlines():
+                if "FLUID Synth (shimmer-fluid)" in line:
+                    return line.split()[1].rstrip(":")
+        except Exception:
+            pass
+        return None
+
+    def activate_preset(self):
+        with self.lock:
+            if not self.presets:
+                return
+            p = self.presets[self.current]
+            self.active_preset = self.current
+
+        import struct
+        midi = bytearray()
+        midi += b'MThd' + struct.pack('>I', 6) + struct.pack('>HHH', 0, 1, 480)
+        track = bytearray()
+        track += b'\x00\xC0' + bytes([p["program"]])
+        track += b'\x00\xB0\x5B\x78'
+        track += b'\x00\xB0\x5D\x64'
+        track += b'\x00\xFF\x2F\x00'
+        midi += b'MTrk' + struct.pack('>I', len(track)) + track
+        with open("/tmp/shimmer_tui.mid", "wb") as f:
+            f.write(midi)
+
+        port = self.get_fluid_port()
+        if port:
+            subprocess.run(
+                ["aplaymidi", "-p", f"{port}:0", "/tmp/shimmer_tui.mid"],
+                capture_output=True, timeout=5,
+            )
+            with self.lock:
+                self.status = f"Preset: {p['name']}"
+
+    def restart_fluid(self):
+        with self.lock:
+            self.status = "Restarting FluidSynth..."
+        subprocess.run(
+            ["midi-shimmer", "--stop"],
+            capture_output=True, timeout=5,
+        )
+        time.sleep(1)
+        # Use the current preset
+        with self.lock:
+            preset = self.presets[self.current]["file"] if self.presets else "warm-shimmer"
+        subprocess.Popen(
+            ["midi-shimmer", preset],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        with self.lock:
+            self.status = "Neustart laeuft..."
+
+
+def draw(stdscr, studio):
+    curses.curs_set(0)
+    curses.start_color()
+    curses.use_default_colors()
+    curses.init_pair(1, curses.COLOR_GREEN, -1)
+    curses.init_pair(2, curses.COLOR_CYAN, -1)
+    curses.init_pair(3, curses.COLOR_YELLOW, -1)
+    curses.init_pair(4, curses.COLOR_RED, -1)
+    curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_CYAN)
+    curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)
+    curses.init_pair(7, curses.COLOR_MAGENTA, -1)
+
+    stdscr.timeout(100)
+
+    while studio.running:
+        try:
+            stdscr.erase()
+            h, w = stdscr.getmaxyx()
+
+            # Header
+            title = " MIDI SHIMMER "
+            pad = (w - len(title)) // 2
+            stdscr.addstr(0, 0, "=" * w, curses.color_pair(2))
+            stdscr.addstr(0, max(0, pad), title, curses.color_pair(5) | curses.A_BOLD)
+
+            # Status bar
+            with studio.lock:
+                status = studio.status
+                fluid = studio.fluid_running
+                dragon = studio.dragon_running
+                nano = studio.nano_running
+
+            row = 2
+            stdscr.addstr(row, 2, "STATUS ", curses.color_pair(2) | curses.A_BOLD)
+
+            indicators = []
+            indicators.append(("FluidSynth", fluid))
+            indicators.append(("Dragonfly", dragon))
+            indicators.append(("nanoKONTROL2", nano))
+
+            col = 10
+            for name, ok in indicators:
+                icon = "●" if ok else "○"
+                color = curses.color_pair(1) if ok else curses.color_pair(4)
+                stdscr.addstr(row, col, f"{icon} {name}", color)
+                col += len(name) + 4
+
+            row += 1
+            stdscr.addstr(row, 2, f"  {status}", curses.color_pair(3))
+
+            # Presets
+            row += 2
+            stdscr.addstr(row, 2, "PRESETS", curses.color_pair(2) | curses.A_BOLD)
+            stdscr.addstr(row, 10, " (↑↓ select, Enter load, ◄◄/►► nano)", curses.color_pair(2))
+            row += 1
+            stdscr.addstr(row, 2, "-" * min(50, w - 4), curses.color_pair(2))
+            row += 1
+
+            with studio.lock:
+                presets = studio.presets[:]
+                current = studio.current
+                active = studio.active_preset
+
+            for i, p in enumerate(presets):
+                if row >= h - 6:
+                    break
+                is_selected = i == current
+                is_active = i == active
+
+                if is_selected:
+                    attr = curses.color_pair(6) | curses.A_BOLD
+                    marker = " ▸ "
+                elif is_active:
+                    attr = curses.color_pair(1) | curses.A_BOLD
+                    marker = " ♪ "
+                else:
+                    attr = curses.color_pair(0)
+                    marker = "   "
+
+                line = f"{marker}{p['name']:<20s} GM#{p['program']+1:<4d}"
+                line += f" rev:{p['reverb_room']} cho:{p['chorus_nr']}v"
+
+                if is_selected:
+                    stdscr.addstr(row, 2, " " * min(len(line) + 2, w - 4), curses.color_pair(6))
+
+                stdscr.addstr(row, 2, line[:w-4], attr)
+                row += 1
+
+            # MIDI Activity
+            row += 1
+            if row < h - 4:
+                stdscr.addstr(row, 2, "MIDI", curses.color_pair(2) | curses.A_BOLD)
+                with studio.lock:
+                    note = studio.last_note
+                    count = studio.note_count
+                    activity = studio.midi_activity[:]
+
+                # Activity meter
+                now = time.time()
+                recent = sum(1 for _, t in activity if now - t < 1.0)
+                meter = "▁▂▃▄▅▆▇█"
+                level = min(recent, len(meter) - 1)
+                meter_str = meter[level] * min(recent + 1, 16)
+
+                stdscr.addstr(row, 8, meter_str, curses.color_pair(1))
+                row += 1
+                if row < h - 3:
+                    stdscr.addstr(row, 4, f"Last: {note}  Notes: {count}", curses.color_pair(7))
+
+            # Signal chain
+            row = h - 3
+            if row > 0:
+                chain = "S90ES → FluidSynth → Dragonfly → Scarlett"
+                stdscr.addstr(row, 2, chain, curses.color_pair(2))
+
+            # Help bar
+            row = h - 1
+            if row > 0:
+                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  Enter:Load "
+                stdscr.addstr(row, 0, help_text[:w].ljust(w), curses.color_pair(5))
+
+            stdscr.refresh()
+
+            # Input
+            key = stdscr.getch()
+            if key == -1:
+                continue
+            elif key in (ord('q'), 27):  # q or Esc
+                studio.running = False
+                break
+            elif key == ord('Q'):
+                studio.running = False
+                subprocess.run(["midi-shimmer", "--stop"], capture_output=True)
+                break
+            elif key in (curses.KEY_UP, ord('k')):
+                with studio.lock:
+                    studio.current = (studio.current - 1) % len(studio.presets)
+            elif key in (curses.KEY_DOWN, ord('j')):
+                with studio.lock:
+                    studio.current = (studio.current + 1) % len(studio.presets)
+            elif key in (10, 32):  # Enter or Space
+                studio.activate_preset()
+            elif key == ord('d'):
+                subprocess.Popen(
+                    ["pw-jack", "DragonflyHallReverb"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            elif key == ord('r'):
+                threading.Thread(target=studio.restart_fluid, daemon=True).start()
+
+        except curses.error:
+            pass
+        except Exception as e:
+            studio.running = False
+            raise
+
+
+def main():
+    studio = MidiStudio()
+    studio.load_presets()
+
+    if not studio.presets:
+        print("Keine Presets gefunden in", PRESET_DIR)
+        sys.exit(1)
+
+    # Background threads
+    threads = [
+        threading.Thread(target=studio.check_status, daemon=True),
+        threading.Thread(target=studio.listen_midi, daemon=True),
+        threading.Thread(target=studio.listen_nano, daemon=True),
+    ]
+    for t in threads:
+        t.start()
+
+    try:
+        curses.wrapper(lambda stdscr: draw(stdscr, studio))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        studio.running = False
+
+
+if __name__ == "__main__":
+    main()
