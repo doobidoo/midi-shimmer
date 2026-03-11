@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "Installing midi-shimmer..."
+
+# Dependencies
+echo "Checking dependencies..."
+for cmd in fluidsynth pw-jack DragonflyHallReverb aconnect aplaymidi python3; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "Missing: $cmd"
+        echo "Install with: sudo apt install fluidsynth pipewire-jack dragonfly-reverb-standalone alsa-utils"
+        exit 1
+    fi
+done
+
+# Soundfont
+if [[ ! -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]]; then
+    echo "Missing: FluidR3_GM.sf2"
+    echo "Install with: sudo apt install fluid-soundfont-gm"
+    exit 1
+fi
+
+# Scripts
+mkdir -p ~/bin
+cp midi-shimmer midi-preset-switcher ~/bin/
+chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher
+
+# Presets
+mkdir -p ~/.config/midi-studio/presets
+cp presets/*.conf ~/.config/midi-studio/presets/
+
+echo "Done! Run: midi-shimmer"

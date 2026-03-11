@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+midi-preset-switcher - nanoKONTROL2 Transport-Buttons schalten FluidSynth Presets
+  ◄◄ (CC43) = Vorheriges Preset
+  ►► (CC44) = Nächstes Preset
+
+Läuft als Hintergrund-Daemon, startet automatisch mit midi-shimmer.
+"""
+
+import subprocess
+import sys
+import os
+import signal
+import time
+
+PRESET_DIR = os.path.expanduser("~/.config/midi-studio/presets")
+NANO_PORT = "24:0"  # nanoKONTROL2
+CC_PREV = 43  # Rewind
+CC_NEXT = 44  # Forward
+
+GREEN = "\033[0;32m"
+CYAN = "\033[0;36m"
+NC = "\033[0m"
+
+
+def log(msg):
+    print(f"{GREEN}[preset]{NC} {msg}", flush=True)
+
+
+def load_presets():
+    presets = []
+    if not os.path.isdir(PRESET_DIR):
+        return presets
+    for f in sorted(os.listdir(PRESET_DIR)):
+        if not f.endswith(".conf"):
+            continue
+        path = os.path.join(PRESET_DIR, f)
+        name = f[:-5]  # strip .conf
+        conf = {}
+        with open(path) as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                conf[k.strip()] = v.strip().strip('"')
+        presets.append({
+            "file": name,
+            "name": conf.get("PRESET_NAME", name),
+            "program": int(conf.get("GM_PROGRAM", 0)),
+        })
+    return presets
+
+
+def get_fluid_port():
+    try:
+        out = subprocess.check_output(["aconnect", "-l"], text=True)
+        for line in out.splitlines():
+            if "FLUID Synth (shimmer-fluid)" in line:
+                return line.split()[1].rstrip(":")
+    except Exception:
+        pass
+    return None
+
+
+def send_program_change(program):
+    port = get_fluid_port()
+    if not port:
+        return False
+    import struct
+    midi = bytearray()
+    midi += b'MThd' + struct.pack('>I', 6) + struct.pack('>HHH', 0, 1, 480)
+    track = bytearray()
+    track += b'\x00\xC0' + bytes([program])
+    track += b'\x00\xB0\x5B\x78'  # Reverb 120
+    track += b'\x00\xB0\x5D\x64'  # Chorus 100
+    track += b'\x00\xFF\x2F\x00'
+    midi += b'MTrk' + struct.pack('>I', len(track)) + track
+    tmp = "/tmp/shimmer_switch.mid"
+    with open(tmp, "wb") as f:
+        f.write(midi)
+    try:
+        subprocess.run(["aplaymidi", "-p", f"{port}:0", tmp],
+                       capture_output=True, timeout=5)
+        return True
+    except Exception:
+        return False
+
+
+def main():
+    presets = load_presets()
+    if not presets:
+        print("Keine Presets gefunden", file=sys.stderr)
+        sys.exit(1)
+
+    current = 0
+    log(f"Presets geladen: {len(presets)}")
+    for i, p in enumerate(presets):
+        marker = " ►" if i == current else "  "
+        log(f" {marker} {p['file']} - {p['name']}")
+    log(f"nanoKONTROL2: ◄◄ / ►► zum Wechseln")
+
+    # Lausche auf nanoKONTROL2 via aseqdump
+    proc = subprocess.Popen(
+        ["aseqdump", "-p", NANO_PORT],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+
+    def cleanup(sig, frame):
+        proc.kill()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, cleanup)
+    signal.signal(signal.SIGTERM, cleanup)
+
+    for line in proc.stdout:
+        line = line.strip()
+        if "Control change" not in line:
+            continue
+        # Parse: "24:0   Control change  0, controller 44, value 127"
+        if "value 0" in line:
+            continue  # Nur auf Button-Press (127), nicht Release (0)
+
+        try:
+            parts = line.split("controller")[1]
+            cc = int(parts.split(",")[0].strip())
+        except (IndexError, ValueError):
+            continue
+
+        if cc == CC_NEXT:
+            current = (current + 1) % len(presets)
+        elif cc == CC_PREV:
+            current = (current - 1) % len(presets)
+        else:
+            continue
+
+        p = presets[current]
+        if send_program_change(p["program"]):
+            log(f"► {CYAN}{p['name']}{NC} (GM #{p['program'] + 1})")
+        else:
+            log(f"Fehler beim Umschalten auf {p['name']}")
+
+
+if __name__ == "__main__":
+    main()

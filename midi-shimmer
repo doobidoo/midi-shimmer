@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+#
+# midi-shimmer - S90ES → FluidSynth → Dragonfly Reverb → Scarlett (PipeWire-JACK)
+#
+# Usage:
+#   midi-shimmer [preset]     # Start (default: warm-shimmer)
+#   midi-shimmer --list       # Presets auflisten
+#   midi-shimmer --stop       # Stop
+
+set -euo pipefail
+
+SOUNDFONT="/usr/share/sounds/sf2/FluidR3_GM.sf2"
+SCARLETT_FL="Scarlett 2i4 Analog Surround 4.0:playback_FL"
+SCARLETT_FR="Scarlett 2i4 Analog Surround 4.0:playback_FR"
+PRESET_DIR="$HOME/.config/midi-studio/presets"
+WATCHDOG_INTERVAL=3
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+log()  { echo -e "${GREEN}[shimmer]${NC} $*"; }
+warn() { echo -e "${YELLOW}[shimmer]${NC} $*"; }
+err()  { echo -e "${RED}[shimmer]${NC} $*" >&2; }
+
+FLUID_PID=""
+DRAGON_PID=""
+SWITCHER_PID=""
+WATCHDOG_PID=""
+RUNNING=true
+
+# --- Preset-System ---
+
+load_preset() {
+    local preset="${1:-warm-shimmer}"
+    local file="$PRESET_DIR/${preset}.conf"
+    if [[ ! -f "$file" ]]; then
+        err "Preset '$preset' nicht gefunden"
+        list_presets
+        exit 1
+    fi
+    source "$file"
+    log "Preset: ${CYAN}${PRESET_NAME}${NC} (GM #$((GM_PROGRAM + 1)))"
+}
+
+list_presets() {
+    log "Verfügbare Presets:"
+    for f in "$PRESET_DIR"/*.conf; do
+        [[ -f "$f" ]] || continue
+        local name base
+        name=$(grep "^PRESET_NAME=" "$f" | cut -d'"' -f2)
+        base=$(basename "$f" .conf)
+        log "  ${CYAN}$base${NC} - $name"
+    done
+}
+
+send_program_change() {
+    local prog="${1:-$GM_PROGRAM}"
+    python3 -c "
+import struct, sys
+midi = bytearray()
+midi += b'MThd' + struct.pack('>I', 6) + struct.pack('>HHH', 0, 1, 480)
+track = bytearray()
+track += b'\x00\xC0' + bytes([int(sys.argv[1])])
+track += b'\x00\xB0\x5B\x78'
+track += b'\x00\xB0\x5D\x64'
+track += b'\x00\xFF\x2F\x00'
+midi += b'MTrk' + struct.pack('>I', len(track)) + track
+with open('/tmp/shimmer_pc.mid', 'wb') as f:
+    f.write(midi)
+" "$prog" 2>/dev/null
+    local port
+    port=$(aconnect -l 2>/dev/null | grep "FLUID Synth (shimmer-fluid)" | sed "s/client \([0-9]*\).*/\1/")
+    [[ -n "$port" ]] && aplaymidi -p "${port}:0" /tmp/shimmer_pc.mid 2>/dev/null
+}
+
+# --- Start/Stop Komponenten ---
+
+start_fluidsynth() {
+    pw-jack fluidsynth \
+        --audio-driver=jack \
+        --midi-driver=alsa_seq \
+        --sample-rate=48000 \
+        --gain="${GAIN:-0.6}" \
+        --chorus=yes --reverb=yes \
+        --server --connect \
+        -o midi.alsa_seq.id="shimmer-fluid" \
+        -o synth.reverb.room-size="${REVERB_ROOM:-0.9}" \
+        -o synth.reverb.damp="${REVERB_DAMP:-0.1}" \
+        -o synth.reverb.width="${REVERB_WIDTH:-1.0}" \
+        -o synth.reverb.level="${REVERB_LEVEL:-0.7}" \
+        -o synth.chorus.depth="${CHORUS_DEPTH:-6.0}" \
+        -o synth.chorus.nr="${CHORUS_NR:-5}" \
+        -o synth.chorus.level="${CHORUS_LEVEL:-0.6}" \
+        -o synth.chorus.speed="${CHORUS_SPEED:-0.4}" \
+        "$SOUNDFONT" </dev/null >/dev/null 2>&1 &
+    FLUID_PID=$!
+    sleep 4
+    ps -p $FLUID_PID >/dev/null 2>&1
+}
+
+start_dragonfly() {
+    pw-jack DragonflyHallReverb </dev/null >/dev/null 2>&1 &
+    DRAGON_PID=$!
+    sleep 3
+    ps -p $DRAGON_PID >/dev/null 2>&1
+}
+
+route_jack() {
+    # FluidSynth → Dragonfly
+    pw-jack jack_disconnect "fluidsynth:left" "$SCARLETT_FL" 2>/dev/null || true
+    pw-jack jack_disconnect "fluidsynth:right" "$SCARLETT_FR" 2>/dev/null || true
+    pw-jack jack_connect "fluidsynth:left" "Dragonfly Hall Reverb:audio_in_1" 2>/dev/null
+    pw-jack jack_connect "fluidsynth:right" "Dragonfly Hall Reverb:audio_in_2" 2>/dev/null
+    # Dragonfly → Scarlett
+    pw-jack jack_connect "Dragonfly Hall Reverb:audio_out_1" "$SCARLETT_FL" 2>/dev/null
+    pw-jack jack_connect "Dragonfly Hall Reverb:audio_out_2" "$SCARLETT_FR" 2>/dev/null
+}
+
+start_all() {
+    log "Starte FluidSynth (PipeWire-JACK)..."
+    if ! start_fluidsynth; then
+        err "FluidSynth konnte nicht starten"
+        return 1
+    fi
+    log "FluidSynth läuft (PID $FLUID_PID)"
+
+    log "Starte Dragonfly Hall Reverb..."
+    if start_dragonfly; then
+        log "Dragonfly läuft (PID $DRAGON_PID)"
+        sleep 1
+        route_jack
+        log "JACK Routing: FluidSynth → Dragonfly → Scarlett"
+    else
+        warn "Dragonfly konnte nicht starten - Direktverbindung"
+        DRAGON_PID=""
+    fi
+
+    send_program_change "$GM_PROGRAM"
+    log "Sound: ${CYAN}${PRESET_NAME}${NC}"
+
+    # Preset-Switcher starten (nanoKONTROL2 ◄◄/►► Buttons)
+    if aconnect -l 2>/dev/null | grep -q "nanoKONTROL2"; then
+        midi-preset-switcher &
+        SWITCHER_PID=$!
+        log "nanoKONTROL2 Preset-Switcher aktiv (◄◄ / ►►)"
+    fi
+}
+
+# --- Watchdog ---
+
+watchdog() {
+    local restart_count=0
+    local max_restarts=10
+
+    while $RUNNING; do
+        sleep "$WATCHDOG_INTERVAL"
+        $RUNNING || break
+
+        local need_restart=false
+
+        # FluidSynth weg?
+        if [[ -n "$FLUID_PID" ]] && ! ps -p "$FLUID_PID" >/dev/null 2>&1; then
+            warn "FluidSynth verloren!"
+            need_restart=true
+        fi
+
+        # Dragonfly weg?
+        if [[ -n "$DRAGON_PID" ]] && ! ps -p "$DRAGON_PID" >/dev/null 2>&1; then
+            warn "Dragonfly verloren!"
+            need_restart=true
+        fi
+
+        if $need_restart; then
+            (( restart_count++ ))
+            if (( restart_count > max_restarts )); then
+                err "Zu viele Restarts ($max_restarts). Aufgeben."
+                break
+            fi
+
+            warn "Recovery #$restart_count..."
+
+            # Aufräumen
+            kill "$FLUID_PID" 2>/dev/null || true
+            kill "$DRAGON_PID" 2>/dev/null || true
+            kill "$SWITCHER_PID" 2>/dev/null || true
+            sleep 1
+
+            # Warte auf USB-Devices
+            local wait=0
+            while (( wait < 20 )); do
+                local ok=true
+                aplay -l 2>/dev/null | grep -qi "scarlett" || ok=false
+                aconnect -l 2>/dev/null | grep -q "YAMAHA S90 ES" || ok=false
+                $ok && break
+                warn "Warte auf USB-Devices..."
+                sleep 2
+                (( wait += 2 ))
+            done
+
+            sleep 1
+            if start_all; then
+                log "Recovery erfolgreich"
+            else
+                err "Recovery fehlgeschlagen - nächster Versuch in ${WATCHDOG_INTERVAL}s"
+            fi
+        fi
+    done
+}
+
+# --- Cleanup ---
+
+stop_all() {
+    log "Stopping..."
+    RUNNING=false
+    [[ -n "$WATCHDOG_PID" ]] && kill "$WATCHDOG_PID" 2>/dev/null || true
+    [[ -n "$FLUID_PID" ]] && kill "$FLUID_PID" 2>/dev/null || true
+    [[ -n "$DRAGON_PID" ]] && kill "$DRAGON_PID" 2>/dev/null || true
+    [[ -n "$SWITCHER_PID" ]] && kill "$SWITCHER_PID" 2>/dev/null || true
+    pkill -f "midi-preset-switcher" 2>/dev/null || true
+    pkill -f "fluidsynth.*shimmer-fluid" 2>/dev/null || true
+    log "Done."
+    exit 0
+}
+
+# --- Main ---
+
+case "${1:-}" in
+    --stop)
+        pkill -f "fluidsynth.*shimmer-fluid" 2>/dev/null || true
+        pkill -f "DragonflyHallReverb" 2>/dev/null || true
+        pkill -f "midi-preset-switcher" 2>/dev/null || true
+        echo -e "${GREEN}[shimmer]${NC} Gestoppt."
+        exit 0
+        ;;
+    --list)
+        list_presets
+        exit 0
+        ;;
+esac
+
+trap stop_all SIGINT SIGTERM
+
+# Preset laden
+PRESET="${1:-warm-shimmer}"
+load_preset "$PRESET"
+
+# Prüfe Devices
+if ! aconnect -l 2>/dev/null | grep -q "YAMAHA S90 ES"; then
+    err "Yamaha S90ES nicht gefunden!"
+    exit 1
+fi
+log "S90ES erkannt"
+
+if ! aplay -l 2>/dev/null | grep -qi "scarlett"; then
+    warn "Scarlett nicht gefunden - nutze Default Audio"
+    SCARLETT_FL="Built-in Audio Analog Stereo:playback_FL"
+    SCARLETT_FR="Built-in Audio Analog Stereo:playback_FR"
+fi
+
+# Go
+start_all || exit 1
+
+# Watchdog starten
+watchdog &
+WATCHDOG_PID=$!
+
+log ""
+log "═══════════════════════════════════════"
+log "  S90ES → FluidSynth → Dragonfly → Scarlett"
+log "  Preset: ${CYAN}${PRESET_NAME}${NC}"
+log "  Auto-Recovery: aktiv"
+log "═══════════════════════════════════════"
+log ""
+log "Presets: ${CYAN}midi-shimmer --list${NC}"
+log "Stoppen: ${CYAN}midi-shimmer --stop${NC} oder Ctrl+C"
+
+while $RUNNING; do
+    if [[ -n "$FLUID_PID" ]] && ps -p "$FLUID_PID" >/dev/null 2>&1; then
+        wait "$FLUID_PID" 2>/dev/null || true
+    else
+        sleep 2
+    fi
+done
