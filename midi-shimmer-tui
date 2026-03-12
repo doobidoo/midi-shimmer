@@ -26,6 +26,92 @@ NANO_PORT = "24:0"
 CC_PREV = 43
 CC_NEXT = 44
 
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+
+class ChordAnalyzer:
+    """Identifies chords from a set of MIDI note numbers."""
+
+    # Interval patterns (semitones from root) → chord name suffix
+    PATTERNS = [
+        # Triads
+        ({0, 4, 7}, ""),             # major
+        ({0, 3, 7}, "m"),            # minor
+        ({0, 3, 6}, "dim"),          # diminished
+        ({0, 4, 8}, "aug"),          # augmented
+        ({0, 5, 7}, "sus4"),         # sus4
+        ({0, 2, 7}, "sus2"),         # sus2
+        # Seventh chords
+        ({0, 4, 7, 11}, "maj7"),
+        ({0, 4, 7, 10}, "7"),        # dominant 7
+        ({0, 3, 7, 10}, "m7"),
+        ({0, 3, 6, 10}, "m7b5"),     # half-dim
+        ({0, 3, 6, 9}, "dim7"),
+        ({0, 4, 8, 10}, "aug7"),
+        ({0, 3, 7, 11}, "mMaj7"),
+        # Extended
+        ({0, 4, 7, 10, 14}, "9"),
+        ({0, 3, 7, 10, 14}, "m9"),
+        ({0, 4, 7, 11, 14}, "maj9"),
+        ({0, 4, 7, 10, 14, 17}, "11"),
+        ({0, 4, 7, 10, 14, 21}, "13"),
+        # Add chords
+        ({0, 4, 7, 14}, "add9"),
+        ({0, 3, 7, 14}, "madd9"),
+        ({0, 4, 7, 5}, "add4"),
+        # 6th chords
+        ({0, 4, 7, 9}, "6"),
+        ({0, 3, 7, 9}, "m6"),
+        # Power chord
+        ({0, 7}, "5"),
+    ]
+
+    @staticmethod
+    def analyze(notes):
+        """Given a set of MIDI note numbers, return chord name or note names."""
+        if not notes:
+            return ""
+
+        pitches = sorted(set(n % 12 for n in notes))
+
+        if len(pitches) == 1:
+            return NOTE_NAMES[pitches[0]]
+
+        # Try each pitch as potential root
+        best = None
+        best_score = -1
+
+        for root in pitches:
+            intervals = set((p - root) % 12 for p in pitches)
+
+            for pattern, suffix in ChordAnalyzer.PATTERNS:
+                # Check if pattern is subset of played intervals
+                if pattern <= intervals:
+                    score = len(pattern)
+                    # Prefer patterns that match more notes
+                    if score > best_score:
+                        best_score = score
+                        best = f"{NOTE_NAMES[root]}{suffix}"
+
+        if best:
+            # Add bass note if different from root
+            bass = min(notes) % 12
+            root_of_best = NOTE_NAMES.index(best.split("m")[0].split("d")[0].split("a")[0].split("s")[0].split("7")[0].split("6")[0].split("5")[0].rstrip("#"))
+            if bass != root_of_best and len(best) > 0:
+                # Slash chord
+                return f"{best}/{NOTE_NAMES[bass]}"
+            return best
+
+        # Fallback: just show note names
+        return " ".join(NOTE_NAMES[p] for p in pitches)
+
+    @staticmethod
+    def notes_display(notes):
+        """Return individual note names with octave."""
+        if not notes:
+            return ""
+        return " ".join(f"{NOTE_NAMES[n % 12]}{n // 12 - 1}" for n in sorted(notes))
+
 
 class MidiStudio:
     def __init__(self):
@@ -41,6 +127,12 @@ class MidiStudio:
         self.running = True
         self.last_note = ""
         self.note_count = 0
+        # Chord analyzer state
+        self.held_notes = set()
+        self.current_chord = ""
+        self.current_notes_str = ""
+        self.chord_history = []  # last N chords
+        self.chord_analyzer = ChordAnalyzer()
 
     def load_presets(self):
         self.presets = []
@@ -98,6 +190,19 @@ class MidiStudio:
                 pass
             time.sleep(2)
 
+    def _update_chord(self):
+        """Update chord analysis (call with lock held)."""
+        self.current_notes_str = ChordAnalyzer.notes_display(self.held_notes)
+        chord = ChordAnalyzer.analyze(self.held_notes)
+        if chord and chord != self.current_chord:
+            self.current_chord = chord
+            if len(self.held_notes) >= 2:
+                self.chord_history.append(chord)
+                if len(self.chord_history) > 12:
+                    self.chord_history.pop(0)
+        elif not chord:
+            self.current_chord = ""
+
     def find_s90es_port(self):
         """Find current S90ES ALSA seq port (changes after USB reconnect)."""
         try:
@@ -114,6 +219,9 @@ class MidiStudio:
         while self.running:
             port = self.find_s90es_port()
             if not port:
+                with self.lock:
+                    self.held_notes.clear()
+                    self.current_chord = ""
                 time.sleep(3)
                 continue
             try:
@@ -133,14 +241,29 @@ class MidiStudio:
                             self.note_count += 1
                             try:
                                 parts = line.split("note")[1].split(",")
-                                note = parts[0].strip()
-                                vel = parts[1].split("velocity")[1].strip() if "velocity" in parts[1] else ""
-                                self.last_note = f"{note} vel:{vel}"
+                                note_num = int(parts[0].strip())
+                                vel = int(parts[1].split("velocity")[1].strip()) if "velocity" in parts[1] else 0
+                                self.last_note = f"{NOTE_NAMES[note_num % 12]}{note_num // 12 - 1} vel:{vel}"
+                                if vel > 0:
+                                    self.held_notes.add(note_num)
+                                else:
+                                    # Note on with vel 0 = note off
+                                    self.held_notes.discard(note_num)
+                                self._update_chord()
                             except (IndexError, ValueError):
                                 self.last_note = "..."
                             self.midi_activity.append(("NOTE", time.time()))
                             if len(self.midi_activity) > 20:
                                 self.midi_activity.pop(0)
+                    elif "Note off" in line:
+                        with self.lock:
+                            try:
+                                parts = line.split("note")[1].split(",")
+                                note_num = int(parts[0].strip())
+                                self.held_notes.discard(note_num)
+                                self._update_chord()
+                            except (IndexError, ValueError):
+                                pass
                     elif "Control change" in line:
                         with self.lock:
                             self.midi_activity.append(("CC", time.time()))
@@ -256,7 +379,7 @@ def draw(stdscr, studio):
 
     stdscr.nodelay(True)
     last_draw = 0
-    draw_interval = 0.15  # ~6-7 FPS, plenty for a status TUI
+    draw_interval = 0.08  # ~12 FPS for responsive chord display
 
     while studio.running:
         try:
@@ -344,26 +467,47 @@ def draw(stdscr, studio):
                 stdscr.addstr(row, 2, line[:w-4], attr)
                 row += 1
 
-            # MIDI Activity
+            # Chord Analyzer
             row += 1
-            if row < h - 4:
-                stdscr.addstr(row, 2, "MIDI", curses.color_pair(2) | curses.A_BOLD)
+            if row < h - 8:
+                stdscr.addstr(row, 2, "CHORD", curses.color_pair(2) | curses.A_BOLD)
                 with studio.lock:
+                    chord = studio.current_chord
+                    notes_str = studio.current_notes_str
+                    history = studio.chord_history[:]
                     note = studio.last_note
                     count = studio.note_count
                     activity = studio.midi_activity[:]
 
-                # Activity meter
-                now = time.time()
-                recent = sum(1 for _, t in activity if now - t < 1.0)
+                # Current chord - big display
+                if chord:
+                    stdscr.addstr(row, 9, chord, curses.color_pair(3) | curses.A_BOLD)
+                row += 1
+
+                # Notes being held
+                if row < h - 7 and notes_str:
+                    # Piano keyboard visualization
+                    stdscr.addstr(row, 4, notes_str, curses.color_pair(7))
+                row += 1
+
+                # Chord history
+                if row < h - 6 and history:
+                    hist_str = " → ".join(history[-8:])
+                    stdscr.addstr(row, 4, hist_str[:w-6], curses.color_pair(2))
+                row += 1
+
+            # MIDI Activity
+            if row < h - 5:
+                stdscr.addstr(row, 2, "MIDI", curses.color_pair(2) | curses.A_BOLD)
+
+                now_t = time.time()
+                recent = sum(1 for _, t in activity if now_t - t < 1.0)
                 meter = "▁▂▃▄▅▆▇█"
                 level = min(recent, len(meter) - 1)
                 meter_str = meter[level] * min(recent + 1, 16)
-
                 stdscr.addstr(row, 8, meter_str, curses.color_pair(1))
-                row += 1
-                if row < h - 3:
-                    stdscr.addstr(row, 4, f"Last: {note}  Notes: {count}", curses.color_pair(7))
+                if note:
+                    stdscr.addstr(row, 26, f"{note}  #{count}", curses.color_pair(7))
 
             # Signal chain
             row = h - 3
