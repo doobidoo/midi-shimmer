@@ -98,70 +98,91 @@ class MidiStudio:
                 pass
             time.sleep(2)
 
-    def listen_midi(self):
-        """Listen for MIDI events from S90ES for activity display."""
+    def find_s90es_port(self):
+        """Find current S90ES ALSA seq port (changes after USB reconnect)."""
         try:
-            proc = subprocess.Popen(
-                ["aseqdump", "-p", "32:0"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-            for line in proc.stdout:
-                if not self.running:
-                    proc.kill()
-                    break
-                line = line.strip()
-                if "Note on" in line:
-                    with self.lock:
-                        self.note_count += 1
-                        try:
-                            parts = line.split("note")[1].split(",")
-                            note = parts[0].strip()
-                            vel = parts[1].split("velocity")[1].strip() if "velocity" in parts[1] else ""
-                            self.last_note = f"{note} vel:{vel}"
-                        except (IndexError, ValueError):
-                            self.last_note = "..."
-                        self.midi_activity.append(("NOTE", time.time()))
-                        if len(self.midi_activity) > 20:
-                            self.midi_activity.pop(0)
-                elif "Control change" in line:
-                    with self.lock:
-                        self.midi_activity.append(("CC", time.time()))
-                        if len(self.midi_activity) > 20:
-                            self.midi_activity.pop(0)
+            out = subprocess.check_output(["aconnect", "-l"], text=True, timeout=3)
+            for line in out.splitlines():
+                if "YAMAHA S90 ES" in line:
+                    return line.split()[1].rstrip(":")
         except Exception:
             pass
+        return None
+
+    def listen_midi(self):
+        """Listen for MIDI events from S90ES for activity display."""
+        while self.running:
+            port = self.find_s90es_port()
+            if not port:
+                time.sleep(3)
+                continue
+            try:
+                proc = subprocess.Popen(
+                    ["aseqdump", "-p", f"{port}:0"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                for line in proc.stdout:
+                    if not self.running:
+                        proc.kill()
+                        return
+                    line = line.strip()
+                    if "Note on" in line:
+                        with self.lock:
+                            self.note_count += 1
+                            try:
+                                parts = line.split("note")[1].split(",")
+                                note = parts[0].strip()
+                                vel = parts[1].split("velocity")[1].strip() if "velocity" in parts[1] else ""
+                                self.last_note = f"{note} vel:{vel}"
+                            except (IndexError, ValueError):
+                                self.last_note = "..."
+                            self.midi_activity.append(("NOTE", time.time()))
+                            if len(self.midi_activity) > 20:
+                                self.midi_activity.pop(0)
+                    elif "Control change" in line:
+                        with self.lock:
+                            self.midi_activity.append(("CC", time.time()))
+                            if len(self.midi_activity) > 20:
+                                self.midi_activity.pop(0)
+                proc.wait()
+            except Exception:
+                pass
+            time.sleep(2)  # Retry delay
 
     def listen_nano(self):
         """Listen for nanoKONTROL2 transport buttons."""
-        try:
-            proc = subprocess.Popen(
-                ["aseqdump", "-p", NANO_PORT],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-            for line in proc.stdout:
-                if not self.running:
-                    proc.kill()
-                    break
-                if "Control change" not in line or "value 0" in line:
-                    continue
-                try:
-                    cc = int(line.split("controller")[1].split(",")[0].strip())
-                except (IndexError, ValueError):
-                    continue
-                if cc == CC_NEXT:
-                    with self.lock:
-                        self.current = (self.current + 1) % len(self.presets)
-                    self.activate_preset()
-                elif cc == CC_PREV:
-                    with self.lock:
-                        self.current = (self.current - 1) % len(self.presets)
-                    self.activate_preset()
-        except Exception:
-            pass
+        while self.running:
+            try:
+                proc = subprocess.Popen(
+                    ["aseqdump", "-p", NANO_PORT],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                for line in proc.stdout:
+                    if not self.running:
+                        proc.kill()
+                        return
+                    if "Control change" not in line or "value 0" in line:
+                        continue
+                    try:
+                        cc = int(line.split("controller")[1].split(",")[0].strip())
+                    except (IndexError, ValueError):
+                        continue
+                    if cc == CC_NEXT:
+                        with self.lock:
+                            self.current = (self.current + 1) % len(self.presets)
+                        self.activate_preset()
+                    elif cc == CC_PREV:
+                        with self.lock:
+                            self.current = (self.current - 1) % len(self.presets)
+                        self.activate_preset()
+                proc.wait()
+            except Exception:
+                pass
+            time.sleep(2)  # Retry delay
 
     def get_fluid_port(self):
         try:
@@ -233,10 +254,24 @@ def draw(stdscr, studio):
     curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)
     curses.init_pair(7, curses.COLOR_MAGENTA, -1)
 
-    stdscr.timeout(100)
+    stdscr.nodelay(True)
+    last_draw = 0
+    draw_interval = 0.15  # ~6-7 FPS, plenty for a status TUI
 
     while studio.running:
         try:
+            now = time.time()
+            # Only redraw periodically
+            if now - last_draw < draw_interval:
+                key = stdscr.getch()
+                if key == -1:
+                    time.sleep(0.05)
+                    continue
+                # Key pressed - handle below and force redraw
+            else:
+                key = stdscr.getch()
+
+            last_draw = time.time()
             stdscr.erase()
             h, w = stdscr.getmaxyx()
 
@@ -344,8 +379,7 @@ def draw(stdscr, studio):
 
             stdscr.refresh()
 
-            # Input
-            key = stdscr.getch()
+            # Input (already read above)
             if key == -1:
                 continue
             elif key in (ord('q'), 27):  # q or Esc
