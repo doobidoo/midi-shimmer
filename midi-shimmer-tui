@@ -210,6 +210,15 @@ class ChordAnalyzer:
 
             return result
 
+        # Second pass: try ignoring the bass note as a non-chord tone
+        # (common in slash chords with chromatic bass)
+        if len(sorted_notes) >= 3:
+            bass = sorted_notes[0] % 12
+            upper_notes = set(sorted_notes[1:])
+            upper_result = ChordAnalyzer.analyze(upper_notes)
+            if upper_result and not any(c in upper_result for c in ("+", " ")):
+                return f"{upper_result}/{NOTE_NAMES[bass]}"
+
         # Fallback: note names
         return " ".join(NOTE_NAMES[p] for p in pitches)
 
