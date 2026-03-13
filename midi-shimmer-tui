@@ -828,31 +828,30 @@ def draw(stdscr, studio):
                     activity = studio.midi_activity[:]
                     scales = studio.scale_suggestions[:]
 
-                # Big chord box
+                # Big chord box — always visible
                 box_w = max(min(w - 4, 52), 20)
-                if chord:
-                    # Top border
-                    stdscr.addstr(row, 2, "┌" + "─" * (box_w - 2) + "┐", curses.color_pair(3))
-                    row += 1
-                    # Chord name - centered, bold, large
-                    pad = (box_w - 2 - len(chord)) // 2
-                    stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", curses.color_pair(3))
-                    stdscr.addstr(row, 2 + 1 + pad, chord, curses.color_pair(8) | curses.A_BOLD)
-                    row += 1
-                    # Notes line inside box
-                    notes_line = notes_str if notes_str else ""
-                    npad = (box_w - 2 - len(notes_line)) // 2
-                    stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", curses.color_pair(3))
-                    if notes_line:
-                        stdscr.addstr(row, 2 + 1 + npad, notes_line, curses.color_pair(7))
-                    row += 1
-                    # Bottom border
-                    stdscr.addstr(row, 2, "└" + "─" * (box_w - 2) + "┘", curses.color_pair(3))
-                    row += 1
-                else:
-                    stdscr.addstr(row, 2, "CHORD", curses.color_pair(2) | curses.A_BOLD)
-                    stdscr.addstr(row, 9, "---", curses.color_pair(2))
-                    row += 1
+                display_chord = chord if chord else "···"
+                display_color = curses.color_pair(8) | curses.A_BOLD if chord else curses.color_pair(2)
+                border_color = curses.color_pair(3) if chord else curses.color_pair(2)
+
+                # Top border
+                stdscr.addstr(row, 2, "┌" + "─" * (box_w - 2) + "┐", border_color)
+                row += 1
+                # Chord name - centered
+                pad = (box_w - 2 - len(display_chord)) // 2
+                stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", border_color)
+                stdscr.addstr(row, 2 + 1 + pad, display_chord, display_color)
+                row += 1
+                # Notes line inside box
+                notes_line = notes_str if notes_str else ""
+                npad = (box_w - 2 - len(notes_line)) // 2
+                stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", border_color)
+                if notes_line:
+                    stdscr.addstr(row, 2 + 1 + npad, notes_line, curses.color_pair(7))
+                row += 1
+                # Bottom border
+                stdscr.addstr(row, 2, "└" + "─" * (box_w - 2) + "┘", border_color)
+                row += 1
 
                 # Alternative interpretations
                 if row < h - 8:
