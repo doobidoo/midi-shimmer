@@ -374,6 +374,8 @@ class MidiStudio:
         self.chord_history = []  # last N chords
         self.chord_alternatives = []  # [(name, is_primary), ...]
         self.scale_suggestions = []  # [(scale_name, notes_str), ...]
+        self.peak_chord = ""  # best chord seen before all notes released
+        self.peak_note_count = 0  # max simultaneous notes for current voicing
         self.chord_analyzer = ChordAnalyzer()
 
     def load_presets(self):
@@ -439,13 +441,23 @@ class MidiStudio:
         chord = alts[0][0] if alts else ""
         self.chord_alternatives = alts
         self.scale_suggestions = ChordAnalyzer.suggest_scales(self.held_notes)
-        if chord and chord != self.current_chord:
+        num_notes = len(self.held_notes)
+
+        if chord:
             self.current_chord = chord
-            if len(self.held_notes) >= 2:
-                self.chord_history.append(chord)
-                if len(self.chord_history) > 12:
-                    self.chord_history.pop(0)
-        elif not chord:
+            # Track the chord at peak voicing (most simultaneous notes)
+            if num_notes >= self.peak_note_count and num_notes >= 3:
+                self.peak_chord = chord
+                self.peak_note_count = num_notes
+        else:
+            # All notes released — commit peak chord to history
+            if self.peak_chord:
+                if not self.chord_history or self.chord_history[-1] != self.peak_chord:
+                    self.chord_history.append(self.peak_chord)
+                    if len(self.chord_history) > 12:
+                        self.chord_history.pop(0)
+                self.peak_chord = ""
+                self.peak_note_count = 0
             self.current_chord = ""
 
     def find_s90es_port(self):
