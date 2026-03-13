@@ -265,6 +265,86 @@ class ChordAnalyzer:
 
         return result[:max_alts + 1]
 
+    # Scale recommendations per chord type
+    # Format: base_name → [(scale_name, intervals_from_root), ...]
+    # Intervals as semitones from root
+    SCALES = {
+        # Major family
+        "":       [("Ionian",      [0,2,4,5,7,9,11]),
+                   ("Lydian",       [0,2,4,6,7,9,11])],
+        "maj7":   [("Ionian",      [0,2,4,5,7,9,11]),
+                   ("Lydian",       [0,2,4,6,7,9,11])],
+        "6":      [("Ionian",      [0,2,4,5,7,9,11]),
+                   ("Lydian",       [0,2,4,6,7,9,11])],
+        "6/9":    [("Ionian",      [0,2,4,5,7,9,11])],
+        # Dominant family
+        "7":      [("Mixolydian",   [0,2,4,5,7,9,10]),
+                   ("Lyd. Dominant", [0,2,4,6,7,9,10])],
+        "9":      [("Mixolydian",   [0,2,4,5,7,9,10])],
+        "13":     [("Mixolydian",   [0,2,4,5,7,9,10])],
+        "7sus4":  [("Mixolydian",   [0,2,4,5,7,9,10])],
+        # Dominant altered
+        "7(b9)":  [("HW Dim",      [0,1,3,4,6,7,9,10]),
+                   ("Altered",      [0,1,3,4,6,8,10])],
+        "7(#9)":  [("Altered",      [0,1,3,4,6,8,10]),
+                   ("HW Dim",      [0,1,3,4,6,7,9,10])],
+        "7(b9,b13)": [("Altered",  [0,1,3,4,6,8,10])],
+        "7(#9,b13)": [("Altered",  [0,1,3,4,6,8,10])],
+        "7(#11)": [("Lyd. Dominant", [0,2,4,6,7,9,10])],
+        "7(b13)": [("Altered",      [0,1,3,4,6,8,10]),
+                   ("Mixo b6",     [0,2,4,5,7,8,10])],
+        # Minor family
+        "m":      [("Dorian",      [0,2,3,5,7,9,10]),
+                   ("Aeolian",     [0,2,3,5,7,8,10])],
+        "m7":     [("Dorian",      [0,2,3,5,7,9,10]),
+                   ("Aeolian",     [0,2,3,5,7,8,10])],
+        "m6":     [("Dorian",      [0,2,3,5,7,9,10]),
+                   ("Mel. Minor",  [0,2,3,5,7,9,11])],
+        "m9":     [("Dorian",      [0,2,3,5,7,9,10])],
+        "m11":    [("Dorian",      [0,2,3,5,7,9,10])],
+        "mMaj7":  [("Mel. Minor",  [0,2,3,5,7,9,11]),
+                   ("Harm. Minor", [0,2,3,5,7,8,11])],
+        # Diminished family
+        "dim":    [("Whole-Half",  [0,2,3,5,6,8,9,11])],
+        "dim7":   [("Whole-Half",  [0,2,3,5,6,8,9,11])],
+        "m7b5":   [("Locrian",     [0,1,3,5,6,8,10]),
+                   ("Locrian #2",  [0,2,3,5,6,8,10])],
+        # Augmented
+        "aug":    [("Whole Tone",  [0,2,4,6,8,10])],
+        "aug7":   [("Whole Tone",  [0,2,4,6,8,10])],
+        "maj7#5": [("Lyd. Aug.",   [0,2,4,6,8,9,11])],
+        # Sus
+        "sus4":   [("Mixolydian",  [0,2,4,5,7,9,10])],
+        "sus2":   [("Mixolydian",  [0,2,4,5,7,9,10])],
+    }
+
+    @staticmethod
+    def suggest_scales(notes):
+        """Return scale suggestions for the current chord."""
+        if not notes or len(set(n % 12 for n in notes)) < 3:
+            return []
+
+        interpretations = ChordAnalyzer._find_all_interpretations(notes)
+        if not interpretations:
+            return []
+
+        _, name, root, base_name = interpretations[0]
+
+        # Try to find scale by full built name first, then base_name
+        # Strip root note and slash from name for lookup
+        chord_suffix = name.replace(NOTE_NAMES[root], "", 1).split("/")[0]
+
+        scales = ChordAnalyzer.SCALES.get(chord_suffix)
+        if not scales:
+            scales = ChordAnalyzer.SCALES.get(base_name, [])
+
+        result = []
+        for scale_name, intervals in scales:
+            scale_notes = [NOTE_NAMES[(root + iv) % 12] for iv in intervals]
+            result.append((scale_name, " ".join(scale_notes)))
+
+        return result
+
     @staticmethod
     def notes_display(notes):
         """Return individual note names with octave."""
@@ -293,6 +373,7 @@ class MidiStudio:
         self.current_notes_str = ""
         self.chord_history = []  # last N chords
         self.chord_alternatives = []  # [(name, is_primary), ...]
+        self.scale_suggestions = []  # [(scale_name, notes_str), ...]
         self.chord_analyzer = ChordAnalyzer()
 
     def load_presets(self):
@@ -357,6 +438,7 @@ class MidiStudio:
         alts = ChordAnalyzer.analyze_alternatives(self.held_notes)
         chord = alts[0][0] if alts else ""
         self.chord_alternatives = alts
+        self.scale_suggestions = ChordAnalyzer.suggest_scales(self.held_notes)
         if chord and chord != self.current_chord:
             self.current_chord = chord
             if len(self.held_notes) >= 2:
@@ -660,6 +742,18 @@ def draw(stdscr, studio):
                 if row < h - 7 and notes_str:
                     stdscr.addstr(row, 4, notes_str, curses.color_pair(7))
                 row += 1
+
+                # Scale suggestions
+                with studio.lock:
+                    scales = studio.scale_suggestions[:]
+                if row < h - 7 and scales:
+                    stdscr.addstr(row, 4, "Scales:", curses.color_pair(2))
+                    for sname, snotes in scales[:2]:
+                        row += 1
+                        if row >= h - 6:
+                            break
+                        stdscr.addstr(row, 6, f"{sname}: {snotes}"[:w-8], curses.color_pair(1))
+                    row += 1
 
                 # Chord history
                 if row < h - 6 and history:
