@@ -1,8 +1,8 @@
 # midi-shimmer
 
-MIDI synthesizer setup with shimmer reverb effect for live playing.
+MIDI synthesizer setup with shimmer reverb effect for live playing on Linux.
 
-Routes a MIDI keyboard through FluidSynth (GM Soundfont) and Dragonfly Hall Reverb via PipeWire-JACK.
+Routes a USB-MIDI keyboard through FluidSynth (General MIDI Soundfont) and Dragonfly Hall Reverb via PipeWire-JACK, with a terminal UI for real-time chord analysis and preset management.
 
 ## Signal Chain
 
@@ -12,28 +12,49 @@ MIDI Keyboard → FluidSynth (PipeWire-JACK) → Dragonfly Hall Reverb → Audio
                nanoKONTROL2 (CC Volume, Mod, Preset Switching)
 ```
 
+## Components
+
+| File | Description |
+|------|-------------|
+| `midi-shimmer` | Main startup script — launches FluidSynth + Dragonfly, routes JACK, runs watchdog |
+| `midi-shimmer-tui` | Curses terminal UI — preset browser, chord analyzer, MIDI monitor |
+| `midi-preset-switcher` | nanoKONTROL2 daemon — listens for transport buttons to switch presets |
+| `presets/*.conf` | Preset configurations for FluidSynth (GM program, reverb, chorus) |
+| `install.sh` | Installs scripts to `~/bin/` and presets to `~/.config/midi-studio/presets/` |
+
 ## Requirements
 
 - Linux with PipeWire
-- `fluidsynth`, `pipewire-jack`, `dragonfly-reverb-standalone`
-- FluidR3 GM Soundfont (`/usr/share/sounds/sf2/FluidR3_GM.sf2`)
-- A USB-MIDI keyboard
-- Optional: KORG nanoKONTROL2 for preset switching
+- `fluidsynth` — GM synthesizer
+- `pipewire-jack` (`pw-jack`) — JACK compatibility layer
+- `dragonfly-reverb-standalone` — Shimmer reverb effect
+- `fluid-soundfont-gm` — FluidR3 GM Soundfont at `/usr/share/sounds/sf2/FluidR3_GM.sf2`
+- `alsa-utils` — `aconnect`, `aseqdump`, `aplaymidi` for MIDI routing
+- `python3` — TUI and preset switcher
+- A USB-MIDI keyboard (tested with Yamaha S90ES)
+- Optional: KORG nanoKONTROL2 for hardware preset switching
+- Optional: Focusrite Scarlett (or other USB audio interface)
 
 ### Install dependencies (Debian/Ubuntu)
 
 ```bash
-sudo apt install fluidsynth pipewire-jack dragonfly-reverb-standalone fluid-soundfont-gm
+sudo apt install fluidsynth pipewire-jack dragonfly-reverb-standalone \
+                 fluid-soundfont-gm alsa-utils python3
 ```
 
 ## Installation
 
 ```bash
-# Scripts
+git clone https://github.com/doobidoo/midi-shimmer.git
+cd midi-shimmer
+./install.sh
+```
+
+Or manually:
+
+```bash
 cp midi-shimmer midi-preset-switcher midi-shimmer-tui ~/bin/
 chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher ~/bin/midi-shimmer-tui
-
-# Presets
 mkdir -p ~/.config/midi-studio/presets
 cp presets/*.conf ~/.config/midi-studio/presets/
 ```
@@ -48,85 +69,292 @@ midi-shimmer --stop         # Stop everything
 midi-shimmer-tui            # Start the Terminal UI
 ```
 
-## Terminal UI
+Typical workflow:
 
-`midi-shimmer-tui` provides a curses-based interface with:
+1. Connect your MIDI keyboard and (optional) audio interface via USB
+2. Run `midi-shimmer` to start the audio engine
+3. Run `midi-shimmer-tui` in a separate terminal for the UI
 
-- **Status indicators** — FluidSynth, Dragonfly Reverb, nanoKONTROL2 connection state
-- **Preset browser** — Navigate and load presets with keyboard or nanoKONTROL2
-- **MIDI activity monitor** — Live note display with velocity meter
-- **Chord analyzer** — Real-time chord detection with jazz naming conventions
-  - Extensions (9, 11, 13), altered chords, slash chords
-  - Alternative interpretations (e.g. Am7 = C6)
-  - Enharmonic spelling following jazz conventions (Db not C#, Bb not A#)
-- **Scale suggestions** — Recommended scales for the detected chord (e.g. Dorian for m7, Mixolydian for 7)
-- **Chord history** — Last played chord progression
+---
 
-### TUI Keys
+## Terminal UI (`midi-shimmer-tui`)
+
+A curses-based terminal interface providing live monitoring, preset management, and music theory analysis.
+
+### Layout
+
+```
+══════════════════ MIDI SHIMMER ══════════════════
+STATUS  ● FluidSynth  ● Dragonfly  ○ nanoKONTROL2
+  Bereit
+
+PRESETS (↑↓ select, Enter load, ◄◄/►► nano)
+--------------------------------------------------
+ ▸ Warm Shimmer        GM#90  rev:0.9 cho:5v
+   Bowed Glass         GM#93  rev:0.9 cho:5v
+   Halo Pad            GM#95  rev:0.9 cho:5v
+ ♪ Atmosphere          GM#100 rev:0.9 cho:5v
+   Rhodes EP           GM#5   rev:0.5 cho:3v
+
+CHORD  Cmaj7
+  or: Am9/C
+  C4 E4 G4 B4
+  Scales:
+    Ionian: C D E F G A B
+    Lydian: C D E F# G A B
+  Dm7 → G7 → Cmaj7
+
+MIDI  ▅▅▅▅▅▅         B4 vel:92  #347
+
+S90ES → FluidSynth → Dragonfly → Scarlett
+ q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  Enter:Load
+```
+
+### TUI Keybindings
 
 | Key | Function |
 |-----|----------|
-| `↑`/`↓` or `j`/`k` | Select preset |
-| `Enter`/`Space` | Load preset |
-| `d` | Toggle Dragonfly Reverb window |
-| `r` | Restart FluidSynth |
-| `q`/`Esc` | Quit (leaves audio running) |
-| `Q` | Quit and stop all |
+| `↑`/`↓` or `j`/`k` | Navigate preset list |
+| `Enter` or `Space` | Load selected preset |
+| `d` | Open Dragonfly Reverb GUI |
+| `r` | Restart FluidSynth with current preset |
+| `q` or `Esc` | Quit TUI (audio keeps running) |
+| `Q` | Quit TUI and stop all audio processes |
+
+### Status Indicators
+
+- **● green** — Component is running
+- **○ red** — Component not detected
+- Monitors: FluidSynth, Dragonfly Hall Reverb, nanoKONTROL2
+
+### Preset Browser
+
+- Shows all presets from `~/.config/midi-studio/presets/`
+- `▸` marks the selected preset, `♪` marks the currently active (playing) preset
+- Displays GM program number, reverb room size, and chorus voice count
+- Loading a preset sends a MIDI Program Change to FluidSynth
+
+### MIDI Activity Monitor
+
+- Real-time bar meter showing note density (notes per second)
+- Displays the last played note with octave and velocity (e.g. `B4 vel:92`)
+- Shows total note count for the session
+
+---
+
+## Chord Analyzer
+
+Real-time chord detection with jazz naming conventions. Analyzes held MIDI notes and displays chord name, alternatives, scale suggestions, and progression history.
+
+### Chord Detection
+
+- **60+ chord patterns** — Triads, 7th chords, 6th chords, sus chords, power chords
+- **Extensions** — 9, 11, 13, b9, #9, #11, b13 for 7th chord families
+- **Slash chords** — Detects inversions and chromatic bass notes (e.g. `Cmaj7/E`, `Dm/Bb`)
+- **Scoring system** — Ranks interpretations by: unmatched notes penalty, chord size, pattern priority, root=bass bonus
+
+### Jazz Naming Conventions
+
+| Convention | Example | Explanation |
+|------------|---------|-------------|
+| 6 not 13 for major/minor | `C6` not `C13` | 13 is reserved for dominant chords |
+| #11 not b5 for major | `Cmaj7(#11)` | b5 implies half-diminished context |
+| add9 for triads | `C(add9)` | No 7th present, so "add" not "9" |
+| 9/11/13 imply 7th | `Cm9` | Implies m7 is present |
+| Altered notation | `G7(b9,b13)` | Non-standard extensions in parentheses |
+
+### Enharmonic Spelling
+
+Uses jazz-standard note names: `C Db D Eb E F F# G Ab A Bb B`
+
+Sharps for: C#→Db is flat, F# stays sharp. Flats for: Db, Eb, Ab, Bb (the "flat keys").
+
+### Alternative Interpretations
+
+Shows multiple valid readings for ambiguous voicings:
+
+| Primary | Alternative | Relationship |
+|---------|------------|--------------|
+| `Am7` | `C6` | Relative major 6th |
+| `Dm7b5` | `Fm6` | Minor 6th reinterpretation |
+| `Bdim7` | `Ddim7 / Fdim7 / Abdim7` | Symmetric — 4 equivalent roots |
+
+Alternatives are shown when their analysis score is within range of the primary interpretation.
+
+### Two-Note Detection
+
+When only 2 notes are held, shows the interval rather than guessing a chord:
+- `C+E (M3)` — Major third
+- `C+G (5)` — Perfect fifth (shown as power chord: `C5`)
+
+### Scale Suggestions
+
+Recommends scales for improvisation based on the detected chord:
+
+| Chord Type | Scales |
+|------------|--------|
+| Major / maj7 | Ionian, Lydian |
+| Dominant 7 | Mixolydian, Lydian Dominant |
+| Minor 7 | Dorian, Aeolian |
+| m7b5 | Locrian, Locrian #2 |
+| dim7 | Whole-Half Diminished |
+| 7(b9) | Half-Whole Diminished, Altered |
+| 7(#9) / 7(b9,b13) | Altered |
+| mMaj7 | Melodic Minor, Harmonic Minor |
+| aug / aug7 | Whole Tone |
+| m6 | Dorian, Melodic Minor |
+| 7(#11) | Lydian Dominant |
+
+Scales are transposed to the chord root and displayed with full note spellings.
+
+### Chord History (Breadcrumb)
+
+- Shows the last 12 played chords as a progression: `Dm7 → G7 → Cmaj7`
+- A chord is recorded only after **all notes are released** (captures the full voicing, not intermediate states)
+- Uses the voicing with the most simultaneous notes (≥ 3)
+- Consecutive duplicate chords are suppressed
+
+---
 
 ## Presets
 
-| Preset | GM Sound | Character |
-|--------|----------|-----------|
-| `warm-shimmer` | #90 Warm Pad | Warm, wide, lush |
-| `bowed-glass` | #93 Bowed Glass | Ethereal, glassy |
-| `halo-pad` | #95 Halo Pad | Airy, celestial |
-| `atmosphere` | #100 Atmosphere | Spacey, evolving |
-| `rhodes` | #4 Electric Piano 1 | Classic Rhodes EP |
+| Preset | GM Program | Sound | Character |
+|--------|-----------|-------|-----------|
+| `warm-shimmer` | #90 Warm Pad | Synth pad | Warm, wide, lush — deep reverb + chorus |
+| `bowed-glass` | #93 Bowed Glass | Synth pad | Ethereal, glassy — max reverb |
+| `halo-pad` | #95 Halo Pad | Synth pad | Airy, celestial |
+| `atmosphere` | #100 Atmosphere | Synth pad | Spacey, evolving |
+| `rhodes` | #5 Electric Piano 1 | Rhodes EP | Classic, warm — subtle reverb, gentle chorus |
 
-### Custom presets
+### Preset Parameters
 
-Create a `.conf` file in `~/.config/midi-studio/presets/`:
+Each `.conf` file in `~/.config/midi-studio/presets/` controls:
 
 ```bash
-# My Preset
-PRESET_NAME="My Preset"
-GM_PROGRAM=89       # 0-indexed GM program number
-GAIN=0.6
-REVERB_ROOM=0.9     # 0.0-1.0
-REVERB_DAMP=0.1     # 0.0-1.0
-REVERB_WIDTH=1.0    # 0.0-1.0
-REVERB_LEVEL=0.7    # 0.0-1.0
-CHORUS_DEPTH=6.0
-CHORUS_NR=5         # Number of chorus voices
-CHORUS_LEVEL=0.6
-CHORUS_SPEED=0.4    # Hz
+PRESET_NAME="My Preset"     # Display name
+GM_PROGRAM=89                # GM program number (0-indexed)
+GAIN=0.6                     # Master volume (0.0-1.0)
+
+# FluidSynth built-in reverb
+REVERB_ROOM=0.9              # Room size (0.0-1.0)
+REVERB_DAMP=0.1              # High-frequency damping (0.0-1.0)
+REVERB_WIDTH=1.0             # Stereo width (0.0-1.0)
+REVERB_LEVEL=0.7             # Reverb send level (0.0-1.0)
+
+# FluidSynth built-in chorus
+CHORUS_DEPTH=6.0             # Modulation depth (ms)
+CHORUS_NR=5                  # Number of chorus voices (1-99)
+CHORUS_LEVEL=0.6             # Chorus send level (0.0-1.0)
+CHORUS_SPEED=0.4             # LFO rate in Hz
 ```
+
+Note: FluidSynth's built-in reverb/chorus shapes the "dry" sound before it passes through Dragonfly Hall Reverb for the shimmer effect.
+
+### Creating Custom Presets
+
+1. Copy an existing preset: `cp ~/.config/midi-studio/presets/warm-shimmer.conf ~/.config/midi-studio/presets/my-sound.conf`
+2. Edit the values — see [GM Program List](https://en.wikipedia.org/wiki/General_MIDI#Program_change_events) for sound numbers
+3. The TUI picks up new presets on next start
+
+---
 
 ## nanoKONTROL2 Controls
 
-| Control | Function |
-|---------|----------|
-| Fader 2 (CC 1) | Modulation |
-| Fader 8 (CC 7) | Volume |
-| ◄◄ (CC 43) | Previous preset |
-| ►► (CC 44) | Next preset |
+The KORG nanoKONTROL2 is automatically detected and used for hardware control.
 
-## Features
+| Control | CC | Function |
+|---------|-----|----------|
+| Fader 2 | CC 1 | Modulation wheel |
+| Fader 8 | CC 7 | Master volume |
+| ◄◄ (Rewind) | CC 43 | Previous preset |
+| ►► (Forward) | CC 44 | Next preset |
 
-- **PipeWire-JACK routing** — FluidSynth and Dragonfly run as JACK clients
-- **Auto-Recovery** — Watchdog detects USB disconnects, waits for reconnect, restarts automatically
-- **Preset system** — Switch sounds via config files or nanoKONTROL2 transport buttons
-- **Terminal UI** — Curses TUI with chord analysis, scale suggestions, and MIDI monitor
-- **Chord analyzer** — Jazz-correct naming with 60+ chord patterns, alternative interpretations, and scale recommendations
-- **Fallback** — Uses built-in audio if USB interface is unavailable
+The transport buttons (◄◄/►►) cycle through presets in both the standalone `midi-preset-switcher` and the TUI.
+
+---
+
+## Auto-Recovery Watchdog
+
+The `midi-shimmer` script includes a watchdog that monitors the audio chain:
+
+- **Checks every 3 seconds** (configurable via `WATCHDOG_INTERVAL`)
+- **Detects** when FluidSynth or Dragonfly processes crash or USB devices disconnect
+- **Waits** up to 20 seconds for USB devices to reappear (keyboard + audio interface)
+- **Restarts** the full audio chain automatically (FluidSynth → Dragonfly → JACK routing → preset)
+- **Gives up** after 10 consecutive failed recovery attempts
+- **Handles**: USB cable disconnects, USB hub resets, device power cycles
+
+---
+
+## Audio Routing Details
+
+### PipeWire-JACK
+
+All audio runs through PipeWire's JACK compatibility layer (`pw-jack`):
+
+```
+FluidSynth (JACK client: "fluidsynth")
+  └─ left/right → Dragonfly Hall Reverb (JACK client)
+                     └─ out_1/out_2 → Scarlett 2i4 (playback_FL/FR)
+```
+
+### Fallback
+
+If no Focusrite Scarlett is detected, `midi-shimmer` automatically routes to the built-in audio output.
+
+### MIDI Routing
+
+```
+Yamaha S90ES (USB-MIDI) → ALSA Sequencer → FluidSynth (alsa_seq driver)
+nanoKONTROL2 (USB-MIDI) → ALSA Sequencer → midi-preset-switcher / TUI
+```
+
+FluidSynth connects to the ALSA sequencer with id `shimmer-fluid` and auto-connects to available MIDI inputs.
+
+---
 
 ## Configuration
 
 Edit `midi-shimmer` to change:
 
-- `SOUNDFONT` - Path to SF2 soundfont
-- `SCARLETT_FL`/`SCARLETT_FR` - JACK output port names (adapt to your audio interface)
-- `WATCHDOG_INTERVAL` - Health check interval in seconds
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `SOUNDFONT` | `/usr/share/sounds/sf2/FluidR3_GM.sf2` | Path to GM Soundfont |
+| `SCARLETT_FL` | `Scarlett 2i4 Analog Surround 4.0:playback_FL` | Left JACK output port |
+| `SCARLETT_FR` | `Scarlett 2i4 Analog Surround 4.0:playback_FR` | Right JACK output port |
+| `WATCHDOG_INTERVAL` | `3` | Health check interval in seconds |
+
+Adapt `SCARLETT_FL`/`SCARLETT_FR` to your audio interface's JACK port names. Find them with:
+
+```bash
+pw-jack jack_lsp
+```
+
+---
+
+## Troubleshooting
+
+### No sound after starting
+
+1. Check that FluidSynth is running: `ps aux | grep shimmer-fluid`
+2. Verify JACK routing: `pw-jack jack_lsp -c`
+3. Ensure your keyboard is set to USB MIDI output (Yamaha S90ES: UTILITY → MIDI → IN/OUT = USB)
+
+### S90ES not sending MIDI after USB reconnect
+
+The S90ES reverts to MIDI-DIN output after USB disconnect. Manually set: **UTILITY → MIDI → IN/OUT = USB**
+
+### USB bandwidth issues (iMac 2011)
+
+The iMac 2011 USB controller has limited bandwidth. Connect the keyboard and audio interface to **different USB ports** (left vs. right side).
+
+### Dragonfly won't start
+
+Dragonfly requires a JACK server. Ensure PipeWire-JACK is active:
+
+```bash
+pw-jack jack_lsp  # Should list ports
+```
 
 ## License
 
