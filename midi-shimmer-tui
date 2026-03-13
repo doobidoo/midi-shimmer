@@ -40,26 +40,16 @@ NOTE_NAMES = [NOTE_NAMES_FLAT[i] if i in PREFER_FLAT else NOTE_NAMES_SHARP[i] fo
 class ChordAnalyzer:
     """Identifies chords from a set of MIDI note numbers.
 
-    Supports triads, 7ths, 9ths, 11ths, 13ths, altered, sus, add, slash chords.
-    Works with any voicing/inversion across multiple octaves.
+    Based on jazz theory conventions:
+    - 6 (not 13) for major/minor chords; 13 only for dominant
+    - #11 (not b5) for major; b5 for half-diminished
+    - add9 = no 7th; 9 = implies 7th
+    - Shows alternative interpretations (Am7 = C6, etc.)
     """
 
-    # Interval classes (mod 12) that define chord quality
-    # Format: (required_intervals, optional_intervals, name, priority)
-    # Higher priority = preferred when multiple match
-    # Intervals: 1=b2, 2=2/9, 3=b3, 4=3, 5=4/11, 6=b5/#11, 7=5, 8=b6/#5, 9=6/13, 10=b7, 11=7
-
-    # Map interval class → extension name for display
-    EXT_NAMES = {
-        1: "b9", 2: "9", 3: "#9",  # over minor 3rd context
-        5: "11", 6: "#11",
-        8: "b13", 9: "13",
-    }
-
     # Core chord types: (pitch_class_set, name, priority)
-    # pitch classes relative to root (mod 12)
     CHORD_TYPES = [
-        # === 7th chords (high priority - most specific) ===
+        # === 7th chords ===
         (frozenset({0, 4, 7, 11}), "maj7", 60),
         (frozenset({0, 4, 7, 10}), "7", 59),
         (frozenset({0, 3, 7, 10}), "m7", 58),
@@ -73,9 +63,11 @@ class ChordAnalyzer:
         # === 6th chords ===
         (frozenset({0, 4, 7, 9}),  "6", 45),
         (frozenset({0, 3, 7, 9}),  "m6", 44),
+        (frozenset({0, 4, 7, 9, 2}), "6/9", 46),
+        (frozenset({0, 3, 7, 9, 2}), "m6/9", 45),
         # === Triads ===
-        (frozenset({0, 4, 7}), "", 40),        # major
-        (frozenset({0, 3, 7}), "m", 39),       # minor
+        (frozenset({0, 4, 7}), "", 40),
+        (frozenset({0, 3, 7}), "m", 39),
         (frozenset({0, 3, 6}), "dim", 38),
         (frozenset({0, 4, 8}), "aug", 37),
         (frozenset({0, 5, 7}), "sus4", 36),
@@ -84,48 +76,77 @@ class ChordAnalyzer:
         (frozenset({0, 7}), "5", 20),
     ]
 
-    # Extensions that can be added to 7th chords
-    # (interval_class, extension_label, applicable_to)
+    # Extensions for 7th chords
+    # (interval_class, label, applicable_base_names)
     EXTENSIONS = [
         (2,  "9",    {"maj7", "7", "m7", "m7b5", "mMaj7", "7sus4"}),
         (1,  "b9",   {"7", "m7b5", "dim7"}),
         (3,  "#9",   {"7"}),
-        (5,  "11",   {"maj7", "7", "m7", "m7b5", "mMaj7", "m9", "9", "maj9"}),
-        (6,  "#11",  {"maj7", "7", "maj9", "9"}),
-        (9,  "13",   {"7", "m7", "maj7", "9", "m9", "maj9", "11", "m11"}),
+        (5,  "11",   {"7", "m7", "m7b5", "mMaj7"}),
+        (6,  "#11",  {"maj7", "7"}),   # use #11 for maj/dom, not b5
+        (9,  "13",   {"7"}),           # 13 ONLY for dominant; maj/min use 6
         (8,  "b13",  {"7", "m7b5"}),
     ]
 
-    @staticmethod
-    def analyze(notes):
-        """Given a set of MIDI note numbers, return chord name."""
-        if not notes:
-            return ""
+    # Known ambiguous chord equivalences
+    # Maps frozenset of pitch classes → list of valid names
+    EQUIVALENCES = {
+        # m7 ↔ 6: Am7 = C6 (A C E G = C E G A)
+        "m7": lambda root: (NOTE_NAMES[(root + 3) % 12], "6"),
+        "6": lambda root: (NOTE_NAMES[(root + 9) % 12], "m7"),
+        # m7b5 ↔ m6: Dm7b5 = Fm6 (D F Ab C = F Ab C D)
+        "m7b5": lambda root: (NOTE_NAMES[(root + 3) % 12], "m6"),
+        "m6": lambda root: (NOTE_NAMES[(root + 9) % 12], "m7b5"),
+        # dim7: symmetric - 4 equivalent roots
+        "dim7": lambda root: "/".join(
+            NOTE_NAMES[(root + i) % 12] + "dim7" for i in (3, 6, 9)
+        ),
+    }
 
+    @staticmethod
+    def _build_name(base_name, ext_labels):
+        """Build chord name from base + extensions following jazz conventions."""
+        if not ext_labels:
+            return base_name
+
+        ext_labels.sort(key=lambda x: x[0])
+        highest_ext = ext_labels[-1]
+
+        # Dominant/minor 7th family: use standard extension naming
+        if base_name in ("7", "m7", "maj7", "mMaj7", "m7b5", "7sus4"):
+            std_ext = {2: "9", 5: "11", 9: "13"}
+            # All extensions are standard (9, 11, 13)?
+            if highest_ext[0] in std_ext and all(
+                e[1] in ("9", "11", "13") for e in ext_labels
+            ):
+                ext_name = std_ext[highest_ext[0]]
+                prefixes = {
+                    "7": "", "m7": "m", "maj7": "maj",
+                    "mMaj7": "mMaj", "m7b5": "m",
+                    "7sus4": "",
+                }
+                name = f"{prefixes[base_name]}{ext_name}"
+                if base_name == "m7b5":
+                    name += "b5"
+                if base_name == "7sus4":
+                    name += "sus4"
+                return name
+            else:
+                # Altered extensions: 7(b9), 7(#9,b13), etc.
+                alts = ",".join(l for _, l in ext_labels)
+                return f"{base_name}({alts})"
+        else:
+            # Triads: use "add" for extensions without 7th
+            adds = ",".join(l for _, l in ext_labels)
+            return f"{base_name}(add{adds})" if len(ext_labels) == 1 else f"{base_name}(add {adds})"
+
+    @staticmethod
+    def _find_all_interpretations(notes):
+        """Find all valid chord interpretations, scored."""
         sorted_notes = sorted(notes)
         pitches = sorted(set(n % 12 for n in notes))
-
-        if len(pitches) == 1:
-            return NOTE_NAMES[pitches[0]]
-
-        # Only 2 distinct pitch classes: show interval, don't guess chord
-        if len(pitches) == 2:
-            INTERVAL_NAMES = {
-                1: "b2", 2: "2", 3: "m3", 4: "M3", 5: "4",
-                6: "b5", 7: "5", 8: "m6", 9: "M6", 10: "m7", 11: "M7",
-            }
-            bass = sorted_notes[0] % 12
-            iv = (pitches[1] - pitches[0]) % 12
-            iv_name = INTERVAL_NAMES.get(iv, "?")
-            # Only show power chord (5th) as chord name
-            if iv == 7:
-                return f"{NOTE_NAMES[bass]}5"
-            return f"{NOTE_NAMES[pitches[0]]}+{NOTE_NAMES[pitches[1]]} ({iv_name})"
-
-        best_name = None
-        best_score = -1
-        best_root = None
-        best_unmatched = 99
+        bass_pc = sorted_notes[0] % 12
+        results = []  # (score, name, root)
 
         for root in pitches:
             intervals = frozenset((p - root) % 12 for p in pitches)
@@ -135,92 +156,114 @@ class ChordAnalyzer:
                     continue
 
                 remaining = intervals - core_set
-                name = base_name
                 ext_labels = []
                 matched_ext = set()
 
-                # Try to match remaining intervals as extensions
                 for iv, label, applicable in ChordAnalyzer.EXTENSIONS:
-                    if iv in remaining and (base_name in applicable or not applicable):
+                    if iv in remaining and base_name in applicable:
                         ext_labels.append((iv, label))
                         matched_ext.add(iv)
 
                 unmatched = remaining - matched_ext
+                name = ChordAnalyzer._build_name(base_name, ext_labels)
 
-                # Build extended chord name
-                if ext_labels:
-                    ext_labels.sort(key=lambda x: x[0])
-                    # Use highest extension as main name for standard voicings
-                    highest_ext = ext_labels[-1]
-
-                    if base_name in ("7", "m7", "maj7", "mMaj7", "m7b5", "7sus4"):
-                        # Standard extensions: 9 implies 7, 11 implies 9+7, 13 implies 11+9+7
-                        std_ext = {2: "9", 5: "11", 9: "13"}
-                        if highest_ext[0] in std_ext and all(
-                            e[1] in ("9", "11", "13") for e in ext_labels
-                        ):
-                            # Clean extension name
-                            ext_name = std_ext[highest_ext[0]]
-                            if base_name == "7":
-                                name = ext_name
-                            elif base_name == "m7":
-                                name = f"m{ext_name}"
-                            elif base_name == "maj7":
-                                name = f"maj{ext_name}"
-                            elif base_name == "mMaj7":
-                                name = f"mMaj{ext_name}"
-                            elif base_name == "m7b5":
-                                name = f"m{ext_name}b5"
-                            elif base_name == "7sus4":
-                                name = f"{ext_name}sus4"
-                        else:
-                            # Altered extensions
-                            alts = "".join(f"({l})" for _, l in ext_labels)
-                            name = f"{base_name}{alts}"
-                    else:
-                        # Add extensions for triads/other
-                        for _, label in ext_labels:
-                            name = f"{name}add{label}" if not ext_labels[0][1].startswith("b") else f"{name}({label})"
-
-                # Score: prefer fewer unmatched, then higher core priority,
-                # then root = bass note, then fewer extensions (simpler name)
-                bass_pc = sorted_notes[0] % 12
                 root_is_bass = 1 if root == bass_pc else 0
                 score = (
-                    -len(unmatched) * 1000      # fewest unmatched first
-                    + len(core_set) * 100        # prefer larger core match
-                    + priority                   # then chord type priority
-                    + root_is_bass * 50          # prefer root position
-                    - len(ext_labels) * 2        # prefer simpler names
+                    -len(unmatched) * 1000
+                    + len(core_set) * 100
+                    + priority
+                    + root_is_bass * 50
+                    - len(ext_labels) * 2
                 )
 
-                if score > best_score:
-                    best_score = score
-                    best_name = name
-                    best_root = root
-                    best_unmatched = len(unmatched)
+                full_name = f"{NOTE_NAMES[root]}{name}"
+                if root != bass_pc:
+                    full_name = f"{full_name}/{NOTE_NAMES[bass_pc]}"
 
-        if best_name is not None:
-            result = f"{NOTE_NAMES[best_root]}{best_name}"
+                results.append((score, full_name, root, base_name))
 
-            # Slash chord: bass note different from root
+        # Deduplicate by name
+        seen = set()
+        unique = []
+        for item in sorted(results, key=lambda x: -x[0]):
+            if item[1] not in seen:
+                seen.add(item[1])
+                unique.append(item)
+
+        return unique
+
+    @staticmethod
+    def analyze(notes):
+        """Return best chord name."""
+        if not notes:
+            return ""
+
+        sorted_notes = sorted(notes)
+        pitches = sorted(set(n % 12 for n in notes))
+
+        if len(pitches) == 1:
+            return NOTE_NAMES[pitches[0]]
+
+        if len(pitches) == 2:
+            INTERVAL_NAMES = {
+                1: "b2", 2: "2", 3: "m3", 4: "M3", 5: "4",
+                6: "b5", 7: "5", 8: "m6", 9: "M6", 10: "m7", 11: "M7",
+            }
             bass = sorted_notes[0] % 12
-            if bass != best_root:
-                result = f"{result}/{NOTE_NAMES[bass]}"
+            iv = (pitches[1] - pitches[0]) % 12
+            iv_name = INTERVAL_NAMES.get(iv, "?")
+            if iv == 7:
+                return f"{NOTE_NAMES[bass]}5"
+            return f"{NOTE_NAMES[pitches[0]]}+{NOTE_NAMES[pitches[1]]} ({iv_name})"
 
-            return result
+        interpretations = ChordAnalyzer._find_all_interpretations(notes)
 
-        # Second pass: try ignoring the bass note as a non-chord tone
-        # (common in slash chords with chromatic bass)
+        if interpretations:
+            return interpretations[0][1]
+
+        # Fallback: try ignoring bass as non-chord tone
         if len(sorted_notes) >= 3:
             bass = sorted_notes[0] % 12
-            upper_notes = set(sorted_notes[1:])
-            upper_result = ChordAnalyzer.analyze(upper_notes)
-            if upper_result and not any(c in upper_result for c in ("+", " ")):
+            upper = set(sorted_notes[1:])
+            upper_result = ChordAnalyzer.analyze(upper)
+            if upper_result and "+" not in upper_result and " " not in upper_result:
                 return f"{upper_result}/{NOTE_NAMES[bass]}"
 
-        # Fallback: note names
         return " ".join(NOTE_NAMES[p] for p in pitches)
+
+    @staticmethod
+    def analyze_alternatives(notes, max_alts=3):
+        """Return list of (name, is_primary) tuples for alternative interpretations."""
+        if not notes or len(set(n % 12 for n in notes)) < 3:
+            return [(ChordAnalyzer.analyze(notes), True)]
+
+        interpretations = ChordAnalyzer._find_all_interpretations(notes)
+        if not interpretations:
+            return [(ChordAnalyzer.analyze(notes), True)]
+
+        result = []
+        top_score = interpretations[0][0]
+        for i, (score, name, root, base_name) in enumerate(interpretations[:max_alts]):
+            # Only show alternatives that are reasonably close in score
+            if i > 0 and score < top_score - 200:
+                break
+            result.append((name, i == 0))
+
+        # Add known equivalences for the primary chord
+        if result and interpretations:
+            _, primary_name, primary_root, primary_base = interpretations[0]
+            if primary_base in ChordAnalyzer.EQUIVALENCES:
+                equiv = ChordAnalyzer.EQUIVALENCES[primary_base]
+                alt = equiv(primary_root)
+                if isinstance(alt, tuple):
+                    eq_name = f"{alt[0]}{alt[1]}"
+                    if not any(eq_name == r[0] for r in result):
+                        result.append((eq_name, False))
+                # dim7 returns string directly
+                elif isinstance(alt, str) and len(result) < max_alts + 1:
+                    result.append((alt, False))
+
+        return result[:max_alts + 1]
 
     @staticmethod
     def notes_display(notes):
@@ -249,6 +292,7 @@ class MidiStudio:
         self.current_chord = ""
         self.current_notes_str = ""
         self.chord_history = []  # last N chords
+        self.chord_alternatives = []  # [(name, is_primary), ...]
         self.chord_analyzer = ChordAnalyzer()
 
     def load_presets(self):
@@ -310,7 +354,9 @@ class MidiStudio:
     def _update_chord(self):
         """Update chord analysis (call with lock held)."""
         self.current_notes_str = ChordAnalyzer.notes_display(self.held_notes)
-        chord = ChordAnalyzer.analyze(self.held_notes)
+        alts = ChordAnalyzer.analyze_alternatives(self.held_notes)
+        chord = alts[0][0] if alts else ""
+        self.chord_alternatives = alts
         if chord and chord != self.current_chord:
             self.current_chord = chord
             if len(self.held_notes) >= 2:
@@ -586,10 +632,11 @@ def draw(stdscr, studio):
 
             # Chord Analyzer
             row += 1
-            if row < h - 8:
+            if row < h - 9:
                 stdscr.addstr(row, 2, "CHORD", curses.color_pair(2) | curses.A_BOLD)
                 with studio.lock:
                     chord = studio.current_chord
+                    alternatives = studio.chord_alternatives[:]
                     notes_str = studio.current_notes_str
                     history = studio.chord_history[:]
                     note = studio.last_note
@@ -601,9 +648,16 @@ def draw(stdscr, studio):
                     stdscr.addstr(row, 9, chord, curses.color_pair(3) | curses.A_BOLD)
                 row += 1
 
+                # Alternative interpretations
+                if row < h - 8:
+                    alt_names = [name for name, is_primary in alternatives if not is_primary]
+                    if alt_names:
+                        alt_str = "  or: " + " | ".join(alt_names)
+                        stdscr.addstr(row, 4, alt_str[:w-6], curses.color_pair(2))
+                row += 1
+
                 # Notes being held
                 if row < h - 7 and notes_str:
-                    # Piano keyboard visualization
                     stdscr.addstr(row, 4, notes_str, curses.color_pair(7))
                 row += 1
 
