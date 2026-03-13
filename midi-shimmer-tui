@@ -22,6 +22,82 @@ import sys
 PRESET_DIR = os.path.expanduser("~/.config/midi-studio/presets")
 NANO_PORT = "24:0"
 
+# System/internal/control ALSA clients to always skip when looking for a keyboard
+# nanoKONTROL2 is handled separately as preset switcher
+MIDI_SKIP = {"Midi Through", "Timer", "shimmer-fluid", "FLUID Synth", "aseqdump",
+             "PipeWire", "nanoKONTROL"}
+
+
+def find_audio_cards():
+    """Return set of audio card names from aplay -l."""
+    try:
+        out = subprocess.check_output(["aplay", "-l"], text=True, timeout=3)
+        cards = set()
+        for line in out.splitlines():
+            if line.startswith("card"):
+                # "card 3: USB [Scarlett 2i4 USB], device 0: ..."
+                name = line.split("[")[1].split("]")[0] if "[" in line else ""
+                if name:
+                    cards.add(name)
+        return cards
+    except Exception:
+        return set()
+
+
+def is_audio_device(name, audio_cards):
+    """Check if an ALSA MIDI client is also an audio interface."""
+    return any(card in name for card in audio_cards)
+
+
+def find_midi_keyboard_port():
+    """Find first MIDI keyboard ALSA seq port.
+
+    Strategy:
+    - Skip system/internal clients (Midi Through, Timer, PipeWire, etc.)
+    - Prefer devices that are NOT audio interfaces
+    - Fall back to audio interface MIDI if no other device found
+    - Override: set MIDI_DEVICE env var to force a specific device
+    """
+    forced = os.environ.get("MIDI_DEVICE", "")
+    audio_cards = find_audio_cards()
+
+    candidates = []      # (client_id, name) - non-audio MIDI devices
+    audio_midi = []      # (client_id, name) - audio interfaces with MIDI
+
+    try:
+        out = subprocess.check_output(["aconnect", "-l"], text=True, timeout=3)
+        for line in out.splitlines():
+            if not line.startswith("client"):
+                continue
+            cname = line.split("'")[1] if "'" in line else ""
+            cid = line.split()[1].rstrip(":")
+            if int(cid) <= 14:
+                continue
+
+            # If user forced a device, skip filter doesn't apply
+            if forced and forced in cname:
+                return cid, cname
+
+            if any(s in cname for s in MIDI_SKIP):
+                continue
+
+            if is_audio_device(cname, audio_cards):
+                audio_midi.append((cid, cname))
+            else:
+                candidates.append((cid, cname))
+    except Exception:
+        pass
+
+    if forced:
+        return None, ""
+
+    # Prefer non-audio devices
+    if candidates:
+        return candidates[0]
+    if audio_midi:
+        return audio_midi[0]
+    return None, ""
+
 # nanoKONTROL2 CCs
 CC_PREV = 43
 CC_NEXT = 44
@@ -419,20 +495,10 @@ class MidiStudio:
                 )
                 with self.lock:
                     self.nano_running = "nanoKONTROL2" in conn
-                    # Find any MIDI keyboard (skip internal/control/audio devices)
-                    skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid",
-                            "FLUID Synth", "aseqdump", "PipeWire", "Scarlett", "Focusrite",
-                            "Behringer", "PreSonus", "MOTU", "Steinberg", "RME", "Audient"}
-                    midi_found = False
-                    self.midi_device_name = ""
-                    for cline in conn.splitlines():
-                        if cline.startswith("client"):
-                            cname = cline.split("'")[1] if "'" in cline else ""
-                            cid = cline.split()[1].rstrip(":")
-                            if int(cid) > 14 and not any(s in cname for s in skip):
-                                midi_found = True
-                                self.midi_device_name = cname
-                                break
+                    midi_cid, midi_name = find_midi_keyboard_port()
+                    midi_found = midi_cid is not None
+                    if midi_found:
+                        self.midi_device_name = midi_name
                 if self.fluid_running and midi_found:
                     with self.lock:
                         self.status = "Bereit"
@@ -472,27 +538,17 @@ class MidiStudio:
                 self.peak_note_count = 0
             self.current_chord = ""
 
-    def find_midi_keyboard_port(self):
-        """Find first MIDI keyboard ALSA seq port (auto-detect any keyboard)."""
-        skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid",
-                "FLUID Synth", "aseqdump", "PipeWire", "Scarlett", "Focusrite",
-                "Behringer", "PreSonus", "MOTU", "Steinberg", "RME", "Audient"}
-        try:
-            out = subprocess.check_output(["aconnect", "-l"], text=True, timeout=3)
-            for line in out.splitlines():
-                if line.startswith("client"):
-                    cname = line.split("'")[1] if "'" in line else ""
-                    cid = line.split()[1].rstrip(":")
-                    if int(cid) > 14 and not any(s in cname for s in skip):
-                        return cid
-        except Exception:
-            pass
-        return None
+    def find_midi_port(self):
+        """Find MIDI keyboard port using shared detection logic."""
+        cid, name = find_midi_keyboard_port()
+        if cid:
+            self.midi_device_name = name
+        return cid
 
     def listen_midi(self):
         """Listen for MIDI events from keyboard for activity display."""
         while self.running:
-            port = self.find_midi_keyboard_port()
+            port = self.find_midi_port()
             if not port:
                 with self.lock:
                     self.held_notes.clear()

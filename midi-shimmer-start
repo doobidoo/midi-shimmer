@@ -30,16 +30,26 @@ if [[ ! -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]]; then
     exit 1
 fi
 
-# Check for any MIDI keyboard
-SKIP="Midi Through|Timer|nanoKONTROL|shimmer-fluid|FLUID Synth|aseqdump|PipeWire|Scarlett|Focusrite|Behringer|PreSonus|MOTU|Steinberg|RME|Audient"
-MIDI_DEV=$(aconnect -l 2>/dev/null | grep "^client" | while read -r line; do
+# Check for any MIDI keyboard (skip system clients, prefer non-audio devices)
+SKIP="Midi Through|Timer|shimmer-fluid|FLUID Synth|aseqdump|PipeWire|nanoKONTROL"
+AUDIO_CARDS=$(aplay -l 2>/dev/null | grep "^card" | sed 's/.*\[//;s/\].*//' | sort -u)
+MIDI_DEV=""
+
+while read -r line; do
+    [[ "$line" == client* ]] || continue
     name=$(echo "$line" | sed "s/client [0-9]*: '\(.*\)'.*/\1/")
     cid=$(echo "$line" | sed "s/client \([0-9]*\).*/\1/")
     [[ "$cid" -le 14 ]] && continue
     echo "$name" | grep -qE "$SKIP" && continue
-    echo "$name"
+    # Skip audio interfaces (prefer real MIDI devices)
+    is_audio=false
+    while read -r card; do
+        [[ -n "$card" && "$name" == *"$card"* ]] && is_audio=true && break
+    done <<< "$AUDIO_CARDS"
+    $is_audio && continue
+    MIDI_DEV="$name"
     break
-done)
+done < <(aconnect -l 2>/dev/null)
 
 if [[ -z "$MIDI_DEV" ]]; then
     kdialog --sorry "Kein MIDI-Keyboard erkannt.\nUSB-Kabel prüfen.\n\nStarte trotzdem..." \

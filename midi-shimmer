@@ -33,27 +33,69 @@ MIDI_DEVICE=""  # Auto-detected MIDI keyboard name
 
 # --- MIDI Device Detection ---
 
-# Known internal/control devices to skip when auto-detecting a keyboard
-MIDI_SKIP_PATTERN="Midi Through|Timer|nanoKONTROL|shimmer-fluid|FLUID Synth|aseqdump|PipeWire|Scarlett|Focusrite|Behringer|PreSonus|MOTU|Steinberg|RME|Audient"
+# System/internal clients to always skip (never a keyboard)
+# System/internal/control clients to always skip when looking for a keyboard
+# nanoKONTROL2 is handled separately as preset switcher
+MIDI_SKIP_PATTERN="Midi Through|Timer|shimmer-fluid|FLUID Synth|aseqdump|PipeWire|nanoKONTROL"
+
+# Override: set MIDI_DEVICE env var to force a specific device name
+# e.g. MIDI_DEVICE="Scarlett 2i4 USB" midi-shimmer
+
+find_audio_cards() {
+    # Return names of devices that are audio interfaces (appear in aplay -l)
+    aplay -l 2>/dev/null | grep "^card" | sed "s/.*\[//;s/\].*//" | sort -u
+}
 
 find_midi_keyboard() {
-    # Find the first MIDI input device that isn't a control surface or internal port
-    aconnect -l 2>/dev/null | grep "^client" | while read -r line; do
-        local name
+    # If user set MIDI_DEVICE, use that
+    if [[ -n "${MIDI_DEVICE:-}" ]]; then
+        if aconnect -l 2>/dev/null | grep -q "$MIDI_DEVICE"; then
+            echo "$MIDI_DEVICE"
+            return 0
+        fi
+        return 1
+    fi
+
+    local audio_cards
+    audio_cards=$(find_audio_cards)
+    local candidates=()
+    local audio_candidates=()
+
+    while read -r line; do
+        [[ "$line" == client* ]] || continue
+        local name cid
         name=$(echo "$line" | sed "s/client [0-9]*: '\(.*\)'.*/\1/")
-        # Skip internal and known control devices
+        cid=$(echo "$line" | sed "s/client \([0-9]*\).*/\1/")
+        [[ "$cid" -le 14 ]] && continue
+
+        # Skip system/internal clients
         if echo "$name" | grep -qE "$MIDI_SKIP_PATTERN"; then
             continue
         fi
-        # Skip system clients (0, 14)
-        local cid
-        cid=$(echo "$line" | sed "s/client \([0-9]*\).*/\1/")
-        if [[ "$cid" -le 14 ]]; then
-            continue
+
+        # Check if this device is also an audio card
+        local is_audio=false
+        while read -r card; do
+            [[ -n "$card" ]] && [[ "$name" == *"$card"* ]] && is_audio=true && break
+        done <<< "$audio_cards"
+
+        if $is_audio; then
+            audio_candidates+=("$name")
+        else
+            candidates+=("$name")
         fi
-        echo "$name"
+    done < <(aconnect -l 2>/dev/null)
+
+    # Prefer non-audio devices (actual MIDI keyboards/controllers)
+    if [[ ${#candidates[@]} -gt 0 ]]; then
+        echo "${candidates[0]}"
         return 0
-    done
+    fi
+    # Fall back to audio interface MIDI if nothing else found
+    if [[ ${#audio_candidates[@]} -gt 0 ]]; then
+        echo "${audio_candidates[0]}"
+        return 0
+    fi
     return 1
 }
 
