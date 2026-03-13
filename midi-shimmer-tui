@@ -306,16 +306,18 @@ class ChordAnalyzer:
 
         # Upper structure slash chord: analyze notes above bass separately
         # Prefer simpler right-hand chord over complex full interpretation
+        # Strip bass pitch class from upper notes (octave doublings don't change harmony)
         slash_result = None
+        bass_pc = sorted_notes[0] % 12
         if len(sorted_notes) >= 3:
-            bass_pc = sorted_notes[0] % 12
-            upper = set(sorted_notes[1:])
-            upper_result = ChordAnalyzer.analyze(upper)
-            if (upper_result and "?" not in upper_result
-                    and "+" not in upper_result and " " not in upper_result
-                    and "/" not in upper_result):
-                slash_name = f"{upper_result}/{NOTE_NAMES[bass_pc]}"
-                slash_result = slash_name
+            upper = set(n for n in sorted_notes[1:] if n % 12 != bass_pc)
+            if len(upper) >= 2:
+                upper_result = ChordAnalyzer.analyze(upper)
+                if (upper_result and "?" not in upper_result
+                        and "+" not in upper_result and " " not in upper_result
+                        and "/" not in upper_result):
+                    slash_name = f"{upper_result}/{NOTE_NAMES[bass_pc]}"
+                    slash_result = slash_name
 
         # If best full interpretation is uncertain, use slash chord
         if best_score < -500 and slash_result:
@@ -460,6 +462,41 @@ class ChordAnalyzer:
         return result
 
     @staticmethod
+    def voicing_info(notes):
+        """Return voicing analysis: fatness (density) and spread.
+
+        Fatness is the sum of semitone intervals between adjacent notes
+        in the voicing (sorted low to high). Lower sum = closer/fatter
+        voicing, higher sum = wider/thinner spread.
+
+        Also shows: voice count, octave doublings, and ambitus.
+        """
+        if not notes or len(notes) < 2:
+            return ""
+        sorted_n = sorted(notes)
+        # Sum of adjacent intervals (core fatness metric)
+        intervals = [sorted_n[i+1] - sorted_n[i] for i in range(len(sorted_n)-1)]
+        fat_sum = sum(intervals)
+        spread = sorted_n[-1] - sorted_n[0]  # total ambitus
+        unique_pcs = len(set(n % 12 for n in notes))
+        doublings = len(notes) - unique_pcs
+        voices = len(notes)
+
+        # Average interval: <3 = tight/fat, 3-5 = medium, >5 = open/thin
+        avg = fat_sum / len(intervals) if intervals else 0
+        if avg <= 3:
+            density = "tight"
+        elif avg <= 5:
+            density = "med"
+        else:
+            density = "open"
+
+        parts = [f"{voices}v", f"Σ{fat_sum}st", density]
+        if doublings:
+            parts.append(f"{doublings}dbl")
+        return " ".join(parts)
+
+    @staticmethod
     def notes_display(notes):
         """Return individual note names with octave."""
         if not notes:
@@ -488,6 +525,7 @@ class MidiStudio:
         self.chord_history = []  # last N chords
         self.chord_alternatives = []  # [(name, is_primary), ...]
         self.scale_suggestions = []  # [(scale_name, notes_str), ...]
+        self.voicing_info = ""
         self.peak_chord = ""  # best chord seen before all notes released
         self.peak_note_count = 0  # max simultaneous notes for current voicing
         self.chord_analyzer = ChordAnalyzer()
@@ -557,6 +595,7 @@ class MidiStudio:
         chord = alts[0][0] if alts else ""
         self.chord_alternatives = alts
         self.scale_suggestions = ChordAnalyzer.suggest_scales(self.held_notes)
+        self.voicing_info = ChordAnalyzer.voicing_info(self.held_notes)
         num_notes = len(self.held_notes)
 
         if chord:
@@ -849,6 +888,7 @@ def draw(stdscr, studio):
                     count = studio.note_count
                     activity = studio.midi_activity[:]
                     scales = studio.scale_suggestions[:]
+                    vinfo = studio.voicing_info
 
                 # MIDI Activity — above the chord box (stable position)
                 stdscr.addstr(row, 2, "MIDI", curses.color_pair(2) | curses.A_BOLD)
@@ -875,10 +915,20 @@ def draw(stdscr, studio):
                 stdscr.addstr(row, 2 + 1 + pad, display_chord, display_color)
                 row += 1
                 notes_line = notes_str if notes_str else ""
-                npad = (box_w - 2 - len(notes_line)) // 2
+                # Combine notes + fatness info
+                if vinfo and notes_line:
+                    combined = f"{notes_line}  {vinfo}"
+                else:
+                    combined = notes_line
+                npad = (box_w - 2 - len(combined)) // 2
                 stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", border_color)
-                if notes_line:
+                if combined:
+                    # Notes in magenta, fatness in cyan
                     stdscr.addstr(row, 2 + 1 + npad, notes_line, curses.color_pair(7))
+                    if vinfo:
+                        vpos = 2 + 1 + npad + len(notes_line) + 2
+                        if vpos + len(vinfo) < 2 + box_w - 1:
+                            stdscr.addstr(row, vpos, vinfo, curses.color_pair(2))
                 row += 1
                 stdscr.addstr(row, 2, "└" + "─" * (box_w - 2) + "┘", border_color)
                 row += 1
