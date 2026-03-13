@@ -30,8 +30,8 @@ sudo apt install fluidsynth pipewire-jack dragonfly-reverb-standalone fluid-soun
 
 ```bash
 # Scripts
-cp midi-shimmer midi-preset-switcher ~/bin/
-chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher
+cp midi-shimmer midi-preset-switcher midi-shimmer-tui ~/bin/
+chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher ~/bin/midi-shimmer-tui
 
 # Presets
 mkdir -p ~/.config/midi-studio/presets
@@ -45,7 +45,33 @@ midi-shimmer                # Start with default preset (warm-shimmer)
 midi-shimmer bowed-glass    # Start with specific preset
 midi-shimmer --list         # List available presets
 midi-shimmer --stop         # Stop everything
+midi-shimmer-tui            # Start the Terminal UI
 ```
+
+## Terminal UI
+
+`midi-shimmer-tui` provides a curses-based interface with:
+
+- **Status indicators** — FluidSynth, Dragonfly Reverb, nanoKONTROL2 connection state
+- **Preset browser** — Navigate and load presets with keyboard or nanoKONTROL2
+- **MIDI activity monitor** — Live note display with velocity meter
+- **Chord analyzer** — Real-time chord detection with jazz naming conventions
+  - Extensions (9, 11, 13), altered chords, slash chords
+  - Alternative interpretations (e.g. Am7 = C6)
+  - Enharmonic spelling following jazz conventions (Db not C#, Bb not A#)
+- **Scale suggestions** — Recommended scales for the detected chord (e.g. Dorian for m7, Mixolydian for 7)
+- **Chord history** — Last played chord progression
+
+### TUI Keys
+
+| Key | Function |
+|-----|----------|
+| `↑`/`↓` or `j`/`k` | Select preset |
+| `Enter`/`Space` | Load preset |
+| `d` | Toggle Dragonfly Reverb window |
+| `r` | Restart FluidSynth |
+| `q`/`Esc` | Quit (leaves audio running) |
+| `Q` | Quit and stop all |
 
 ## Presets
 
@@ -55,6 +81,7 @@ midi-shimmer --stop         # Stop everything
 | `bowed-glass` | #93 Bowed Glass | Ethereal, glassy |
 | `halo-pad` | #95 Halo Pad | Airy, celestial |
 | `atmosphere` | #100 Atmosphere | Spacey, evolving |
+| `rhodes` | #4 Electric Piano 1 | Classic Rhodes EP |
 
 ### Custom presets
 
@@ -86,10 +113,12 @@ CHORUS_SPEED=0.4    # Hz
 
 ## Features
 
-- **PipeWire-JACK routing** - FluidSynth and Dragonfly run as JACK clients
-- **Auto-Recovery** - Watchdog detects USB disconnects, waits for reconnect, restarts automatically
-- **Preset system** - Switch sounds via config files or nanoKONTROL2 transport buttons
-- **Fallback** - Uses built-in audio if USB interface is unavailable
+- **PipeWire-JACK routing** — FluidSynth and Dragonfly run as JACK clients
+- **Auto-Recovery** — Watchdog detects USB disconnects, waits for reconnect, restarts automatically
+- **Preset system** — Switch sounds via config files or nanoKONTROL2 transport buttons
+- **Terminal UI** — Curses TUI with chord analysis, scale suggestions, and MIDI monitor
+- **Chord analyzer** — Jazz-correct naming with 60+ chord patterns, alternative interpretations, and scale recommendations
+- **Fallback** — Uses built-in audio if USB interface is unavailable
 
 ## Configuration
 

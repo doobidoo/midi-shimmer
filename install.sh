@@ -22,8 +22,8 @@ fi
 
 # Scripts
 mkdir -p ~/bin
-cp midi-shimmer midi-preset-switcher ~/bin/
-chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher
+cp midi-shimmer midi-preset-switcher midi-shimmer-tui ~/bin/
+chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher ~/bin/midi-shimmer-tui
 
 # Presets
 mkdir -p ~/.config/midi-studio/presets
