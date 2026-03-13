@@ -152,13 +152,15 @@ class ChordAnalyzer:
         (frozenset({0, 7}), "5", 20),
     ]
 
-    # Extensions for 7th chords
-    # (interval_class, label, applicable_base_names)
+    # Extensions: (interval_class, label, applicable_base_names)
+    # Triads get "add" prefix via _build_name; 7th chords get standard naming
     EXTENSIONS = [
-        (2,  "9",    {"maj7", "7", "m7", "m7b5", "mMaj7", "7sus4"}),
+        (2,  "9",    {"maj7", "7", "m7", "m7b5", "mMaj7", "7sus4",
+                      "", "m", "sus4", "sus2"}),   # add9 for triads
         (1,  "b9",   {"7", "m7b5", "dim7"}),
         (3,  "#9",   {"7"}),
-        (5,  "11",   {"7", "m7", "m7b5", "mMaj7"}),
+        (5,  "11",   {"7", "m7", "m7b5", "mMaj7",
+                      "", "m"}),                    # add11 for triads
         (6,  "#11",  {"maj7", "7"}),   # use #11 for maj/dom, not b5
         (9,  "13",   {"7"}),           # 13 ONLY for dominant; maj/min use 6
         (8,  "b13",  {"7", "m7b5"}),
@@ -300,22 +302,21 @@ class ChordAnalyzer:
             return f"{NOTE_NAMES[pitches[0]]}+{NOTE_NAMES[pitches[1]]} ({iv_name})"
 
         interpretations = ChordAnalyzer._find_all_interpretations(notes)
+        best_score = interpretations[0][0] if interpretations else -9999
 
-        if interpretations:
-            score, name, root, base_name = interpretations[0]
-            # If best interpretation has unmatched notes (score < 0),
-            # show it with a ? hint so the user knows it's ambiguous
-            if score < -500:
-                return f"{name}?"
-            return name
-
-        # Fallback: try ignoring bass as non-chord tone
-        if len(sorted_notes) >= 3:
+        # If best match is uncertain, also try slash chord (bass as non-chord tone)
+        if best_score < -500 and len(sorted_notes) >= 3:
             bass = sorted_notes[0] % 12
             upper = set(sorted_notes[1:])
             upper_result = ChordAnalyzer.analyze(upper)
-            if upper_result and "+" not in upper_result and " " not in upper_result:
+            if upper_result and "?" not in upper_result and "+" not in upper_result and " " not in upper_result:
                 return f"{upper_result}/{NOTE_NAMES[bass]}"
+
+        if interpretations:
+            score, name, root, base_name = interpretations[0]
+            if score < -500:
+                return f"{name}?"
+            return name
 
         return " ".join(NOTE_NAMES[p] for p in pitches)
 
