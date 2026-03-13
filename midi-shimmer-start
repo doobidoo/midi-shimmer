@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#
+# midi-shimmer-start - Start the full MIDI Shimmer stack + TUI
+#
+# Launches: midi-shimmer (FluidSynth + Dragonfly + Watchdog) then midi-shimmer-tui
+#
+
+set -euo pipefail
+
+# Already running? Just open TUI
+if pgrep -f "fluidsynth.*shimmer-fluid" >/dev/null 2>&1; then
+    exec konsole -e midi-shimmer-tui
+fi
+
+# Check dependencies
+MISSING=""
+for cmd in fluidsynth pw-jack DragonflyHallReverb aconnect aplaymidi python3; do
+    command -v "$cmd" >/dev/null 2>&1 || MISSING="$MISSING $cmd"
+done
+
+if [[ -n "$MISSING" ]]; then
+    kdialog --error "Fehlende Abhängigkeiten:$MISSING\n\nInstallieren mit:\nsudo apt install fluidsynth pipewire-jack dragonfly-reverb-standalone alsa-utils" \
+            --title "MIDI Shimmer" 2>/dev/null
+    exit 1
+fi
+
+if [[ ! -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]]; then
+    kdialog --error "FluidR3_GM.sf2 Soundfont fehlt.\n\nInstallieren mit:\nsudo apt install fluid-soundfont-gm" \
+            --title "MIDI Shimmer" 2>/dev/null
+    exit 1
+fi
+
+# Check for MIDI keyboard
+if ! aconnect -l 2>/dev/null | grep -q "YAMAHA S90 ES"; then
+    kdialog --sorry "Yamaha S90ES nicht erkannt.\nUSB-Kabel prüfen und UTILITY → MIDI → IN/OUT = USB setzen.\n\nStarte trotzdem..." \
+            --title "MIDI Shimmer" 2>/dev/null
+fi
+
+# Start audio engine in background
+midi-shimmer &
+sleep 5
+
+# Launch TUI
+exec konsole -e midi-shimmer-tui

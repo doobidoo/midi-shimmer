@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=MIDI Shimmer
+Comment=MIDI Synthesizer with Shimmer Reverb — FluidSynth + Dragonfly + Chord Analyzer TUI
+Exec=/home/hkr/bin/midi-shimmer-start
+Icon=audio-x-generic
+Terminal=false
+Categories=Audio;Music;Midi;
+Keywords=midi;synth;piano;fluidsynth;reverb;chord;
