@@ -345,24 +345,28 @@ class ChordAnalyzer:
         if not notes or len(set(n % 12 for n in notes)) < 3:
             return [(ChordAnalyzer.analyze(notes), True)]
 
+        # Primary name comes from analyze() which includes upper-structure logic
+        primary = ChordAnalyzer.analyze(notes)
+
         interpretations = ChordAnalyzer._find_all_interpretations(notes)
         if not interpretations:
-            return [(ChordAnalyzer.analyze(notes), True)]
+            return [(primary, True)]
 
-        result = []
+        result = [(primary, True)]
         top_score = interpretations[0][0]
-        for i, (score, name, root, base_name) in enumerate(interpretations[:max_alts]):
-            # Only show alternatives that are reasonably close in score
+        for i, (score, name, root, base_name) in enumerate(interpretations[:max_alts + 1]):
             if i > 0 and score < top_score - 200:
                 break
-            # Mark uncertain interpretations
             if score < -500:
                 name = f"{name}?"
-            result.append((name, i == 0))
+            # Skip if same as primary
+            if name == primary:
+                continue
+            result.append((name, False))
 
         # Add known equivalences for the primary chord
-        if result and interpretations:
-            _, primary_name, primary_root, primary_base = interpretations[0]
+        if interpretations:
+            _, _, primary_root, primary_base = interpretations[0]
             if primary_base in ChordAnalyzer.EQUIVALENCES:
                 equiv = ChordAnalyzer.EQUIVALENCES[primary_base]
                 alt = equiv(primary_root)
@@ -370,7 +374,6 @@ class ChordAnalyzer:
                     eq_name = f"{alt[0]}{alt[1]}"
                     if not any(eq_name == r[0] for r in result):
                         result.append((eq_name, False))
-                # dim7 returns string directly
                 elif isinstance(alt, str) and len(result) < max_alts + 1:
                     result.append((alt, False))
 
