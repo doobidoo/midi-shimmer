@@ -304,16 +304,35 @@ class ChordAnalyzer:
         interpretations = ChordAnalyzer._find_all_interpretations(notes)
         best_score = interpretations[0][0] if interpretations else -9999
 
-        # If best match is uncertain, also try slash chord (bass as non-chord tone)
-        if best_score < -500 and len(sorted_notes) >= 3:
-            bass = sorted_notes[0] % 12
+        # Upper structure slash chord: analyze notes above bass separately
+        # Prefer simpler right-hand chord over complex full interpretation
+        slash_result = None
+        if len(sorted_notes) >= 3:
+            bass_pc = sorted_notes[0] % 12
             upper = set(sorted_notes[1:])
             upper_result = ChordAnalyzer.analyze(upper)
-            if upper_result and "?" not in upper_result and "+" not in upper_result and " " not in upper_result:
-                return f"{upper_result}/{NOTE_NAMES[bass]}"
+            if (upper_result and "?" not in upper_result
+                    and "+" not in upper_result and " " not in upper_result
+                    and "/" not in upper_result):
+                slash_name = f"{upper_result}/{NOTE_NAMES[bass_pc]}"
+                slash_result = slash_name
+
+        # If best full interpretation is uncertain, use slash chord
+        if best_score < -500 and slash_result:
+            return slash_result
 
         if interpretations:
             score, name, root, base_name = interpretations[0]
+
+            # If full interpretation is a slash chord (root ≠ bass),
+            # compare with upper structure: prefer the simpler one
+            if slash_result and root != bass_pc:
+                # Simpler = shorter chord name (fewer extensions/alterations)
+                full_suffix = name.split("/")[0]  # e.g. "G7sus4"
+                slash_suffix = slash_result.split("/")[0]  # e.g. "Csus4"
+                if len(slash_suffix) < len(full_suffix):
+                    return slash_result
+
             if score < -500:
                 return f"{name}?"
             return name
