@@ -30,9 +30,19 @@ if [[ ! -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]]; then
     exit 1
 fi
 
-# Check for MIDI keyboard
-if ! aconnect -l 2>/dev/null | grep -q "YAMAHA S90 ES"; then
-    kdialog --sorry "Yamaha S90ES nicht erkannt.\nUSB-Kabel prüfen und UTILITY → MIDI → IN/OUT = USB setzen.\n\nStarte trotzdem..." \
+# Check for any MIDI keyboard
+SKIP="Midi Through|Timer|nanoKONTROL|shimmer-fluid|FLUID Synth"
+MIDI_DEV=$(aconnect -l 2>/dev/null | grep "^client" | while read -r line; do
+    name=$(echo "$line" | sed "s/client [0-9]*: '\(.*\)'.*/\1/")
+    cid=$(echo "$line" | sed "s/client \([0-9]*\).*/\1/")
+    [[ "$cid" -le 14 ]] && continue
+    echo "$name" | grep -qE "$SKIP" && continue
+    echo "$name"
+    break
+done)
+
+if [[ -z "$MIDI_DEV" ]]; then
+    kdialog --sorry "Kein MIDI-Keyboard erkannt.\nUSB-Kabel prüfen.\n\nStarte trotzdem..." \
             --title "MIDI Shimmer" 2>/dev/null
 fi
 

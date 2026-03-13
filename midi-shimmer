@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# midi-shimmer - S90ES → FluidSynth → Dragonfly Reverb → Scarlett (PipeWire-JACK)
+# midi-shimmer - MIDI Keyboard → FluidSynth → Dragonfly Reverb → Audio Interface (PipeWire-JACK)
 #
 # Usage:
 #   midi-shimmer [preset]     # Start (default: warm-shimmer)
@@ -10,10 +10,10 @@
 set -euo pipefail
 
 SOUNDFONT="/usr/share/sounds/sf2/FluidR3_GM.sf2"
-SCARLETT_FL="Scarlett 2i4 Analog Surround 4.0:playback_FL"
-SCARLETT_FR="Scarlett 2i4 Analog Surround 4.0:playback_FR"
 PRESET_DIR="$HOME/.config/midi-studio/presets"
 WATCHDOG_INTERVAL=3
+OUTPUT_FL=""  # Auto-detected JACK output ports
+OUTPUT_FR=""
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -29,6 +29,72 @@ DRAGON_PID=""
 SWITCHER_PID=""
 WATCHDOG_PID=""
 RUNNING=true
+MIDI_DEVICE=""  # Auto-detected MIDI keyboard name
+
+# --- MIDI Device Detection ---
+
+# Known internal/control devices to skip when auto-detecting a keyboard
+MIDI_SKIP_PATTERN="Midi Through|Timer|nanoKONTROL|shimmer-fluid|FLUID Synth"
+
+find_midi_keyboard() {
+    # Find the first MIDI input device that isn't a control surface or internal port
+    aconnect -l 2>/dev/null | grep "^client" | while read -r line; do
+        local name
+        name=$(echo "$line" | sed "s/client [0-9]*: '\(.*\)'.*/\1/")
+        # Skip internal and known control devices
+        if echo "$name" | grep -qE "$MIDI_SKIP_PATTERN"; then
+            continue
+        fi
+        # Skip system clients (0, 14)
+        local cid
+        cid=$(echo "$line" | sed "s/client \([0-9]*\).*/\1/")
+        if [[ "$cid" -le 14 ]]; then
+            continue
+        fi
+        echo "$name"
+        return 0
+    done
+    return 1
+}
+
+detect_midi_device() {
+    MIDI_DEVICE=$(find_midi_keyboard)
+    if [[ -n "$MIDI_DEVICE" ]]; then
+        log "MIDI-Keyboard: ${CYAN}${MIDI_DEVICE}${NC}"
+        return 0
+    fi
+    return 1
+}
+
+detect_audio_output() {
+    # Find USB audio interface first, fall back to built-in
+    local ports
+    ports=$(pw-jack jack_lsp 2>/dev/null || true)
+
+    # Try USB audio interfaces (common names)
+    for pattern in "Scarlett" "Focusrite" "Behringer" "PreSonus" "MOTU" "Steinberg" "RME" "Audient" "Universal Audio" "Native Instruments" "USB"; do
+        local fl fr
+        fl=$(echo "$ports" | grep -i "$pattern" | grep -i "playback.*FL\|playback_1\|playback.*:1" | head -1)
+        fr=$(echo "$ports" | grep -i "$pattern" | grep -i "playback.*FR\|playback_2\|playback.*:2" | head -1)
+        if [[ -n "$fl" && -n "$fr" ]]; then
+            OUTPUT_FL="$fl"
+            OUTPUT_FR="$fr"
+            log "Audio-Output: ${CYAN}${pattern}${NC}"
+            return 0
+        fi
+    done
+
+    # Fallback: any playback port pair
+    OUTPUT_FL=$(echo "$ports" | grep -i "playback.*FL\|playback_1" | head -1)
+    OUTPUT_FR=$(echo "$ports" | grep -i "playback.*FR\|playback_2" | head -1)
+    if [[ -n "$OUTPUT_FL" && -n "$OUTPUT_FR" ]]; then
+        warn "Nutze Default Audio-Output"
+        return 0
+    fi
+
+    warn "Kein Audio-Output gefunden"
+    return 1
+}
 
 # --- Preset-System ---
 
@@ -109,13 +175,13 @@ start_dragonfly() {
 
 route_jack() {
     # FluidSynth → Dragonfly
-    pw-jack jack_disconnect "fluidsynth:left" "$SCARLETT_FL" 2>/dev/null || true
-    pw-jack jack_disconnect "fluidsynth:right" "$SCARLETT_FR" 2>/dev/null || true
+    pw-jack jack_disconnect "fluidsynth:left" "$OUTPUT_FL" 2>/dev/null || true
+    pw-jack jack_disconnect "fluidsynth:right" "$OUTPUT_FR" 2>/dev/null || true
     pw-jack jack_connect "fluidsynth:left" "Dragonfly Hall Reverb:audio_in_1" 2>/dev/null
     pw-jack jack_connect "fluidsynth:right" "Dragonfly Hall Reverb:audio_in_2" 2>/dev/null
-    # Dragonfly → Scarlett
-    pw-jack jack_connect "Dragonfly Hall Reverb:audio_out_1" "$SCARLETT_FL" 2>/dev/null
-    pw-jack jack_connect "Dragonfly Hall Reverb:audio_out_2" "$SCARLETT_FR" 2>/dev/null
+    # Dragonfly → Audio Output
+    pw-jack jack_connect "Dragonfly Hall Reverb:audio_out_1" "$OUTPUT_FL" 2>/dev/null
+    pw-jack jack_connect "Dragonfly Hall Reverb:audio_out_2" "$OUTPUT_FR" 2>/dev/null
 }
 
 start_all() {
@@ -126,12 +192,15 @@ start_all() {
     fi
     log "FluidSynth läuft (PID $FLUID_PID)"
 
+    # Audio-Output erkennen (JACK-Ports erst jetzt verfügbar)
+    detect_audio_output
+
     log "Starte Dragonfly Hall Reverb..."
     if start_dragonfly; then
         log "Dragonfly läuft (PID $DRAGON_PID)"
         sleep 1
         route_jack
-        log "JACK Routing: FluidSynth → Dragonfly → Scarlett"
+        log "JACK Routing: FluidSynth → Dragonfly → Audio-Output"
     else
         warn "Dragonfly konnte nicht starten - Direktverbindung"
         DRAGON_PID=""
@@ -187,17 +256,17 @@ watchdog() {
             kill "$SWITCHER_PID" 2>/dev/null || true
             sleep 1
 
-            # Warte auf USB-Devices
+            # Warte auf USB-Devices (MIDI keyboard)
             local wait=0
             while (( wait < 20 )); do
-                local ok=true
-                aplay -l 2>/dev/null | grep -qi "scarlett" || ok=false
-                aconnect -l 2>/dev/null | grep -q "YAMAHA S90 ES" || ok=false
-                $ok && break
-                warn "Warte auf USB-Devices..."
+                if find_midi_keyboard >/dev/null 2>&1; then
+                    break
+                fi
+                warn "Warte auf MIDI-Device..."
                 sleep 2
                 (( wait += 2 ))
             done
+            detect_audio_output
 
             sleep 1
             if start_all; then
@@ -247,17 +316,15 @@ PRESET="${1:-warm-shimmer}"
 load_preset "$PRESET"
 
 # Prüfe Devices
-if ! aconnect -l 2>/dev/null | grep -q "YAMAHA S90 ES"; then
-    err "Yamaha S90ES nicht gefunden!"
+if ! detect_midi_device; then
+    err "Kein MIDI-Keyboard gefunden!"
+    err "Angeschlossene MIDI-Devices:"
+    aconnect -l 2>/dev/null | grep "^client" || true
     exit 1
 fi
-log "S90ES erkannt"
 
-if ! aplay -l 2>/dev/null | grep -qi "scarlett"; then
-    warn "Scarlett nicht gefunden - nutze Default Audio"
-    SCARLETT_FL="Built-in Audio Analog Stereo:playback_FL"
-    SCARLETT_FR="Built-in Audio Analog Stereo:playback_FR"
-fi
+# Audio-Output erkennen (nach FluidSynth-Start, da JACK-Ports erst dann sichtbar)
+# Wird in start_all aufgerufen nachdem FluidSynth läuft
 
 # Go
 start_all || exit 1
@@ -268,7 +335,7 @@ WATCHDOG_PID=$!
 
 log ""
 log "═══════════════════════════════════════"
-log "  S90ES → FluidSynth → Dragonfly → Scarlett"
+log "  ${MIDI_DEVICE} → FluidSynth → Dragonfly → Audio"
 log "  Preset: ${CYAN}${PRESET_NAME}${NC}"
 log "  Auto-Recovery: aktiv"
 log "═══════════════════════════════════════"

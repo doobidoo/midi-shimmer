@@ -419,17 +419,27 @@ class MidiStudio:
                 )
                 with self.lock:
                     self.nano_running = "nanoKONTROL2" in conn
-                    s90 = "YAMAHA S90 ES" in conn
-                    scarlett = "Scarlett" in conn or True  # check aplay
-                if self.fluid_running and s90:
+                    # Find any MIDI keyboard (skip internal/control devices)
+                    skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid", "FLUID Synth"}
+                    midi_found = False
+                    self.midi_device_name = ""
+                    for cline in conn.splitlines():
+                        if cline.startswith("client"):
+                            cname = cline.split("'")[1] if "'" in cline else ""
+                            cid = cline.split()[1].rstrip(":")
+                            if int(cid) > 14 and not any(s in cname for s in skip):
+                                midi_found = True
+                                self.midi_device_name = cname
+                                break
+                if self.fluid_running and midi_found:
                     with self.lock:
                         self.status = "Bereit"
                 elif not self.fluid_running:
                     with self.lock:
                         self.status = "FluidSynth nicht gestartet"
-                elif not s90:
+                elif not midi_found:
                     with self.lock:
-                        self.status = "S90ES nicht verbunden (USB pruefen!)"
+                        self.status = "Kein MIDI-Keyboard (USB pruefen!)"
             except Exception:
                 pass
             time.sleep(2)
@@ -460,21 +470,25 @@ class MidiStudio:
                 self.peak_note_count = 0
             self.current_chord = ""
 
-    def find_s90es_port(self):
-        """Find current S90ES ALSA seq port (changes after USB reconnect)."""
+    def find_midi_keyboard_port(self):
+        """Find first MIDI keyboard ALSA seq port (auto-detect any keyboard)."""
+        skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid", "FLUID Synth"}
         try:
             out = subprocess.check_output(["aconnect", "-l"], text=True, timeout=3)
             for line in out.splitlines():
-                if "YAMAHA S90 ES" in line:
-                    return line.split()[1].rstrip(":")
+                if line.startswith("client"):
+                    cname = line.split("'")[1] if "'" in line else ""
+                    cid = line.split()[1].rstrip(":")
+                    if int(cid) > 14 and not any(s in cname for s in skip):
+                        return cid
         except Exception:
             pass
         return None
 
     def listen_midi(self):
-        """Listen for MIDI events from S90ES for activity display."""
+        """Listen for MIDI events from keyboard for activity display."""
         while self.running:
-            port = self.find_s90es_port()
+            port = self.find_midi_keyboard_port()
             if not port:
                 with self.lock:
                     self.held_notes.clear()
@@ -789,7 +803,11 @@ def draw(stdscr, studio):
             # Signal chain
             row = h - 3
             if row > 0:
-                chain = "S90ES → FluidSynth → Dragonfly → Scarlett"
+                dev = getattr(studio, 'midi_device_name', 'MIDI') or 'MIDI'
+                # Shorten long device names
+                if len(dev) > 16:
+                    dev = dev[:14] + ".."
+                chain = f"{dev} → FluidSynth → Dragonfly → Audio"
                 stdscr.addstr(row, 2, chain, curses.color_pair(2))
 
             # Help bar
