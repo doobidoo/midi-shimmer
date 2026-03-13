@@ -419,8 +419,10 @@ class MidiStudio:
                 )
                 with self.lock:
                     self.nano_running = "nanoKONTROL2" in conn
-                    # Find any MIDI keyboard (skip internal/control devices)
-                    skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid", "FLUID Synth"}
+                    # Find any MIDI keyboard (skip internal/control/audio devices)
+                    skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid",
+                            "FLUID Synth", "aseqdump", "PipeWire", "Scarlett", "Focusrite",
+                            "Behringer", "PreSonus", "MOTU", "Steinberg", "RME", "Audient"}
                     midi_found = False
                     self.midi_device_name = ""
                     for cline in conn.splitlines():
@@ -472,7 +474,9 @@ class MidiStudio:
 
     def find_midi_keyboard_port(self):
         """Find first MIDI keyboard ALSA seq port (auto-detect any keyboard)."""
-        skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid", "FLUID Synth"}
+        skip = {"Midi Through", "Timer", "nanoKONTROL", "shimmer-fluid",
+                "FLUID Synth", "aseqdump", "PipeWire", "Scarlett", "Focusrite",
+                "Behringer", "PreSonus", "MOTU", "Steinberg", "RME", "Audient"}
         try:
             out = subprocess.check_output(["aconnect", "-l"], text=True, timeout=3)
             for line in out.splitlines():
