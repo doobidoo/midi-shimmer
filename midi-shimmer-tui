@@ -647,6 +647,7 @@ def draw(stdscr, studio):
     curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_CYAN)
     curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)
     curses.init_pair(7, curses.COLOR_MAGENTA, -1)
+    curses.init_pair(8, curses.COLOR_YELLOW, curses.COLOR_BLACK)  # Big chord display
 
     stdscr.nodelay(True)
     last_draw = 0
@@ -740,8 +741,7 @@ def draw(stdscr, studio):
 
             # Chord Analyzer
             row += 1
-            if row < h - 9:
-                stdscr.addstr(row, 2, "CHORD", curses.color_pair(2) | curses.A_BOLD)
+            if row < h - 12:
                 with studio.lock:
                     chord = studio.current_chord
                     alternatives = studio.chord_alternatives[:]
@@ -750,39 +750,53 @@ def draw(stdscr, studio):
                     note = studio.last_note
                     count = studio.note_count
                     activity = studio.midi_activity[:]
+                    scales = studio.scale_suggestions[:]
 
-                # Current chord - big display
+                # Big chord box
+                box_w = max(min(w - 4, 52), 20)
                 if chord:
-                    stdscr.addstr(row, 9, chord, curses.color_pair(3) | curses.A_BOLD)
-                row += 1
+                    # Top border
+                    stdscr.addstr(row, 2, "┌" + "─" * (box_w - 2) + "┐", curses.color_pair(3))
+                    row += 1
+                    # Chord name - centered, bold, large
+                    pad = (box_w - 2 - len(chord)) // 2
+                    stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", curses.color_pair(3))
+                    stdscr.addstr(row, 2 + 1 + pad, chord, curses.color_pair(8) | curses.A_BOLD)
+                    row += 1
+                    # Notes line inside box
+                    notes_line = notes_str if notes_str else ""
+                    npad = (box_w - 2 - len(notes_line)) // 2
+                    stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", curses.color_pair(3))
+                    if notes_line:
+                        stdscr.addstr(row, 2 + 1 + npad, notes_line, curses.color_pair(7))
+                    row += 1
+                    # Bottom border
+                    stdscr.addstr(row, 2, "└" + "─" * (box_w - 2) + "┘", curses.color_pair(3))
+                    row += 1
+                else:
+                    stdscr.addstr(row, 2, "CHORD", curses.color_pair(2) | curses.A_BOLD)
+                    stdscr.addstr(row, 9, "---", curses.color_pair(2))
+                    row += 1
 
                 # Alternative interpretations
                 if row < h - 8:
                     alt_names = [name for name, is_primary in alternatives if not is_primary]
                     if alt_names:
-                        alt_str = "  or: " + " | ".join(alt_names)
+                        alt_str = "or: " + " | ".join(alt_names)
                         stdscr.addstr(row, 4, alt_str[:w-6], curses.color_pair(2))
-                row += 1
-
-                # Notes being held
-                if row < h - 7 and notes_str:
-                    stdscr.addstr(row, 4, notes_str, curses.color_pair(7))
-                row += 1
+                        row += 1
 
                 # Scale suggestions
-                with studio.lock:
-                    scales = studio.scale_suggestions[:]
                 if row < h - 7 and scales:
-                    stdscr.addstr(row, 4, "Scales:", curses.color_pair(2))
                     for sname, snotes in scales[:2]:
-                        row += 1
                         if row >= h - 6:
                             break
-                        stdscr.addstr(row, 6, f"{sname}: {snotes}"[:w-8], curses.color_pair(1))
-                    row += 1
+                        stdscr.addstr(row, 4, f"{sname}:", curses.color_pair(1) | curses.A_BOLD)
+                        stdscr.addstr(row, 4 + len(sname) + 2, snotes[:w - 8 - len(sname)], curses.color_pair(1))
+                        row += 1
 
                 # Chord history
-                if row < h - 6 and history:
+                if row < h - 5 and history:
                     hist_str = " → ".join(history[-8:])
                     stdscr.addstr(row, 4, hist_str[:w-6], curses.color_pair(2))
                 row += 1
