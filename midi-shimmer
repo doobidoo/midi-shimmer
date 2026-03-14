@@ -9,7 +9,8 @@
 
 set -euo pipefail
 
-SOUNDFONT="/usr/share/sounds/sf2/FluidR3_GM.sf2"
+SOUNDFONT_DEFAULT="/usr/share/sounds/sf2/MuseScore_General_Full.sf2"
+SOUNDFONT="$SOUNDFONT_DEFAULT"
 PRESET_DIR="$HOME/.config/midi-studio/presets"
 WATCHDOG_INTERVAL=3
 OUTPUT_FL=""  # Auto-detected JACK output ports
@@ -42,8 +43,8 @@ MIDI_SKIP_PATTERN="Midi Through|Timer|shimmer-fluid|FLUID Synth|aseqdump|PipeWir
 # e.g. MIDI_DEVICE="Scarlett 2i4 USB" midi-shimmer
 
 find_audio_cards() {
-    # Return names of devices that are audio interfaces (appear in aplay -l)
-    aplay -l 2>/dev/null | grep "^card" | sed "s/.*\[//;s/\].*//" | sort -u
+    # Return card names from aplay -l (first bracket = card name, e.g. "Scarlett 2i4 USB")
+    aplay -l 2>/dev/null | grep "^card" | sed 's/^card [0-9]*: [^ ]* \[\(.*\)\], device.*/\1/' | sort -u
 }
 
 find_midi_keyboard() {
@@ -149,7 +150,12 @@ load_preset() {
         exit 1
     fi
     source "$file"
+    # Allow preset to override soundfont
+    SOUNDFONT="${SOUNDFONT:-$SOUNDFONT_DEFAULT}"
     log "Preset: ${CYAN}${PRESET_NAME}${NC} (GM #$((GM_PROGRAM + 1)))"
+    if [[ "$SOUNDFONT" != "$SOUNDFONT_DEFAULT" ]]; then
+        log "Soundfont: ${CYAN}$(basename "$SOUNDFONT")${NC}"
+    fi
 }
 
 list_presets() {
@@ -252,10 +258,13 @@ start_all() {
     log "Sound: ${CYAN}${PRESET_NAME}${NC}"
 
     # Preset-Switcher starten (nanoKONTROL2 ◄◄/►► Buttons)
-    if aconnect -l 2>/dev/null | grep -q "nanoKONTROL2"; then
-        midi-preset-switcher &
-        SWITCHER_PID=$!
-        log "nanoKONTROL2 Preset-Switcher aktiv (◄◄ / ►►)"
+    # Skip if TUI is running (TUI has its own nanoKONTROL2 handler)
+    if ! pgrep -f "midi-shimmer-tui" >/dev/null 2>&1; then
+        if aconnect -l 2>/dev/null | grep -q "nanoKONTROL2"; then
+            midi-preset-switcher &
+            SWITCHER_PID=$!
+            log "nanoKONTROL2 Preset-Switcher aktiv (◄◄ / ►►)"
+        fi
     fi
 }
 

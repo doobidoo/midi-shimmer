@@ -519,7 +519,9 @@ class MidiStudio:
         self.last_note = ""
         self.note_count = 0
         # Chord analyzer state
-        self.held_notes = set()
+        self.held_notes = set()       # physically held keys
+        self.sustained_notes = set()  # released but sustained by pedal
+        self.sustain_on = False
         self.current_chord = ""
         self.current_notes_str = ""
         self.chord_history = []  # last N chords
@@ -551,6 +553,7 @@ class MidiStudio:
                 "name": conf.get("PRESET_NAME", f[:-5]),
                 "program": int(conf.get("GM_PROGRAM", 0)),
                 "gain": conf.get("GAIN", "0.6"),
+                "soundfont": conf.get("SOUNDFONT", ""),
                 "reverb_room": conf.get("REVERB_ROOM", "0.9"),
                 "reverb_level": conf.get("REVERB_LEVEL", "0.7"),
                 "chorus_nr": conf.get("CHORUS_NR", "5"),
@@ -588,15 +591,28 @@ class MidiStudio:
                 pass
             time.sleep(2)
 
+    def _note_off(self, note_num):
+        """Handle note release (call with lock held)."""
+        if self.sustain_on:
+            # Pedal held: move note to sustained set (keeps sounding)
+            if note_num in self.held_notes:
+                self.held_notes.discard(note_num)
+                self.sustained_notes.add(note_num)
+        else:
+            self.held_notes.discard(note_num)
+            self.sustained_notes.discard(note_num)
+
     def _update_chord(self):
         """Update chord analysis (call with lock held)."""
-        self.current_notes_str = ChordAnalyzer.notes_display(self.held_notes)
-        alts = ChordAnalyzer.analyze_alternatives(self.held_notes)
+        # Sounding notes = physically held + sustained by pedal
+        sounding = self.held_notes | self.sustained_notes
+        self.current_notes_str = ChordAnalyzer.notes_display(sounding)
+        alts = ChordAnalyzer.analyze_alternatives(sounding)
         chord = alts[0][0] if alts else ""
         self.chord_alternatives = alts
-        self.scale_suggestions = ChordAnalyzer.suggest_scales(self.held_notes)
-        self.voicing_info = ChordAnalyzer.voicing_info(self.held_notes)
-        num_notes = len(self.held_notes)
+        self.scale_suggestions = ChordAnalyzer.suggest_scales(sounding)
+        self.voicing_info = ChordAnalyzer.voicing_info(sounding)
+        num_notes = len(sounding)
 
         if chord:
             self.current_chord = chord
@@ -654,9 +670,11 @@ class MidiStudio:
                                 self.last_note = f"{NOTE_NAMES[note_num % 12]}{note_num // 12 - 1} vel:{vel}"
                                 if vel > 0:
                                     self.held_notes.add(note_num)
+                                    # If re-struck while sustained, move back to held
+                                    self.sustained_notes.discard(note_num)
                                 else:
                                     # Note on with vel 0 = note off
-                                    self.held_notes.discard(note_num)
+                                    self._note_off(note_num)
                                 self._update_chord()
                             except (IndexError, ValueError):
                                 self.last_note = "..."
@@ -668,12 +686,27 @@ class MidiStudio:
                             try:
                                 parts = line.split("note")[1].split(",")
                                 note_num = int(parts[0].strip())
-                                self.held_notes.discard(note_num)
+                                self._note_off(note_num)
                                 self._update_chord()
                             except (IndexError, ValueError):
                                 pass
                     elif "Control change" in line:
                         with self.lock:
+                            try:
+                                cc_parts = line.split("controller")[1].split(",")
+                                cc_num = int(cc_parts[0].strip())
+                                cc_val = int(cc_parts[1].split("value")[1].strip()) if "value" in cc_parts[1] else 0
+                                # CC 64 = Sustain Pedal
+                                if cc_num == 64:
+                                    if cc_val >= 64:
+                                        self.sustain_on = True
+                                    else:
+                                        # Pedal released — clear sustained notes
+                                        self.sustain_on = False
+                                        self.sustained_notes.clear()
+                                        self._update_chord()
+                            except (IndexError, ValueError):
+                                pass
                             self.midi_activity.append(("CC", time.time()))
                             if len(self.midi_activity) > 20:
                                 self.midi_activity.pop(0)
@@ -732,45 +765,105 @@ class MidiStudio:
             p = self.presets[self.current]
             self.active_preset = self.current
 
+        self._send_program_change(p["program"])
+        with self.lock:
+            self.status = f"Preset: {p['name']}"
+
+    def _send_program_change(self, program):
         import struct
         midi = bytearray()
         midi += b'MThd' + struct.pack('>I', 6) + struct.pack('>HHH', 0, 1, 480)
         track = bytearray()
-        track += b'\x00\xC0' + bytes([p["program"]])
+        track += b'\x00\xC0' + bytes([program])
         track += b'\x00\xB0\x5B\x78'
         track += b'\x00\xB0\x5D\x64'
         track += b'\x00\xFF\x2F\x00'
         midi += b'MTrk' + struct.pack('>I', len(track)) + track
         with open("/tmp/shimmer_tui.mid", "wb") as f:
             f.write(midi)
-
         port = self.get_fluid_port()
         if port:
             subprocess.run(
                 ["aplaymidi", "-p", f"{port}:0", "/tmp/shimmer_tui.mid"],
                 capture_output=True, timeout=5,
             )
-            with self.lock:
-                self.status = f"Preset: {p['name']}"
 
     def restart_fluid(self):
         with self.lock:
             self.status = "Restarting FluidSynth..."
-        subprocess.run(
-            ["midi-shimmer", "--stop"],
-            capture_output=True, timeout=5,
-        )
-        time.sleep(1)
-        # Use the current preset
+            p = self.presets[self.current] if self.presets else None
+
+        # Kill only FluidSynth (keep Dragonfly alive)
+        subprocess.run(["pkill", "-f", "fluidsynth.*shimmer-fluid"],
+                       capture_output=True, timeout=5)
+        # Wait for port 9800 to be released
+        for _ in range(10):
+            time.sleep(1)
+            r = subprocess.run(["ss", "-tln"], capture_output=True, text=True, timeout=3)
+            if ":9800 " not in r.stdout:
+                break
+
+        # Determine soundfont
+        sf = (p.get("soundfont", "") if p else "") or \
+             "/usr/share/sounds/sf2/FluidR3_GM.sf2"
+
+        # Read preset params
+        if p:
+            preset_file = os.path.join(PRESET_DIR, p["file"] + ".conf")
+            conf = {}
+            try:
+                with open(preset_file) as fh:
+                    for line in fh:
+                        line = line.strip()
+                        if line.startswith("#") or "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        conf[k.strip()] = v.strip().strip('"')
+            except Exception:
+                conf = {}
+        else:
+            conf = {}
+
+        # Start FluidSynth with preset params
+        cmd = [
+            "pw-jack", "fluidsynth",
+            "--audio-driver=jack", "--midi-driver=alsa_seq",
+            "--sample-rate=48000",
+            f"--gain={conf.get('GAIN', '0.6')}",
+            "--chorus=yes", "--reverb=yes",
+            "--server", "--connect",
+            "-o", f"midi.alsa_seq.id=shimmer-fluid",
+            "-o", f"synth.reverb.room-size={conf.get('REVERB_ROOM', '0.9')}",
+            "-o", f"synth.reverb.damp={conf.get('REVERB_DAMP', '0.1')}",
+            "-o", f"synth.reverb.width={conf.get('REVERB_WIDTH', '1.0')}",
+            "-o", f"synth.reverb.level={conf.get('REVERB_LEVEL', '0.7')}",
+            "-o", f"synth.chorus.depth={conf.get('CHORUS_DEPTH', '6.0')}",
+            "-o", f"synth.chorus.nr={conf.get('CHORUS_NR', '5')}",
+            "-o", f"synth.chorus.level={conf.get('CHORUS_LEVEL', '0.6')}",
+            "-o", f"synth.chorus.speed={conf.get('CHORUS_SPEED', '0.4')}",
+            sf,
+        ]
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(5)
+
+        # Re-route JACK: FluidSynth → Dragonfly → Output
+        try:
+            subprocess.run(["pw-jack", "jack_connect",
+                           "fluidsynth:left", "Dragonfly Hall Reverb:audio_in_1"],
+                          capture_output=True, timeout=3)
+            subprocess.run(["pw-jack", "jack_connect",
+                           "fluidsynth:right", "Dragonfly Hall Reverb:audio_in_2"],
+                          capture_output=True, timeout=3)
+        except Exception:
+            pass
+
+        # Send program change
+        if p:
+            self._send_program_change(p["program"])
+
         with self.lock:
-            preset = self.presets[self.current]["file"] if self.presets else "warm-shimmer"
-        subprocess.Popen(
-            ["midi-shimmer", preset],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        with self.lock:
-            self.status = "Neustart laeuft..."
+            self.status = f"Preset: {p['name']}" if p else "Neustart fertig"
 
 
 def draw(stdscr, studio):
@@ -784,22 +877,26 @@ def draw(stdscr, studio):
     curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_CYAN)
     curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)
     curses.init_pair(7, curses.COLOR_MAGENTA, -1)
-    curses.init_pair(8, curses.COLOR_YELLOW, curses.COLOR_BLACK)  # Big chord display
+    curses.init_pair(8, curses.COLOR_YELLOW, curses.COLOR_BLACK)
+
+    try:
+        import pyfiglet
+        _figlet = pyfiglet
+    except ImportError:
+        _figlet = None
 
     stdscr.nodelay(True)
     last_draw = 0
-    draw_interval = 0.08  # ~12 FPS for responsive chord display
+    draw_interval = 0.08
 
     while studio.running:
         try:
             now = time.time()
-            # Only redraw periodically
             if now - last_draw < draw_interval:
                 key = stdscr.getch()
                 if key == -1:
                     time.sleep(0.05)
                     continue
-                # Key pressed - handle below and force redraw
             else:
                 key = stdscr.getch()
 
@@ -807,168 +904,229 @@ def draw(stdscr, studio):
             stdscr.erase()
             h, w = stdscr.getmaxyx()
 
-            # Header
+            # ── FIXED LAYOUT ──
+            # Row 0:       Header
+            # Row 1:       Status indicators
+            # Row 2:       Preset info (active preset name)
+            # Row 3:       MIDI activity
+            # Row 4:       ┌─── box top ───┐
+            # Row 5..11:   │  ASCII CHORD   │  (up to 8 lines for pagga/ansi_shadow)
+            # Row 12:      │  notes + voice │
+            # Row 13:      └─── box bot ────┘
+            # Row 14:      Alternatives
+            # Row 15:      Scale 1
+            # Row 16:      Scale 2
+            # Row 17:      Voicing info
+            # Row 18:      History
+            # ...
+            # Row h-3:     Signal chain
+            # Row h-2:     Presets (compact)
+            # Row h-1:     Help bar
+
+            # === Row 0: Header ===
             title = " MIDI SHIMMER "
             pad = (w - len(title)) // 2
-            stdscr.addstr(0, 0, "=" * w, curses.color_pair(2))
+            stdscr.addstr(0, 0, "─" * w, curses.color_pair(2))
             stdscr.addstr(0, max(0, pad), title, curses.color_pair(5) | curses.A_BOLD)
 
-            # Status bar
+            # === Row 1: Status ===
             with studio.lock:
                 status = studio.status
                 fluid = studio.fluid_running
                 dragon = studio.dragon_running
                 nano = studio.nano_running
 
-            row = 2
-            stdscr.addstr(row, 2, "STATUS ", curses.color_pair(2) | curses.A_BOLD)
-
-            indicators = []
-            indicators.append(("FluidSynth", fluid))
-            indicators.append(("Dragonfly", dragon))
-            indicators.append(("nanoKONTROL2", nano))
-
-            col = 10
-            for name, ok in indicators:
+            col = 2
+            for name, ok in [("FluidSynth", fluid), ("Dragonfly", dragon), ("nanoKONTROL2", nano)]:
                 icon = "●" if ok else "○"
                 color = curses.color_pair(1) if ok else curses.color_pair(4)
-                stdscr.addstr(row, col, f"{icon} {name}", color)
+                stdscr.addstr(1, col, f"{icon} {name}", color)
                 col += len(name) + 4
 
-            row += 1
-            stdscr.addstr(row, 2, f"  {status}", curses.color_pair(3))
+            # === Row 2: Active preset ===
+            stdscr.addstr(2, 2, status[:w-4], curses.color_pair(3))
 
-            # Presets
-            row += 2
-            stdscr.addstr(row, 2, "PRESETS", curses.color_pair(2) | curses.A_BOLD)
-            stdscr.addstr(row, 10, " (↑↓ select, Enter load, ◄◄/►► nano)", curses.color_pair(2))
-            row += 1
-            stdscr.addstr(row, 2, "-" * min(50, w - 4), curses.color_pair(2))
-            row += 1
-
+            # === Row 3: MIDI activity ===
             with studio.lock:
-                presets = studio.presets[:]
-                current = studio.current
-                active = studio.active_preset
+                chord = studio.current_chord
+                alternatives = studio.chord_alternatives[:]
+                notes_str = studio.current_notes_str
+                history = studio.chord_history[:]
+                note = studio.last_note
+                count = studio.note_count
+                activity = studio.midi_activity[:]
+                scales = studio.scale_suggestions[:]
+                vinfo = studio.voicing_info
 
-            for i, p in enumerate(presets):
-                if row >= h - 6:
+            now_t = time.time()
+            recent = sum(1 for _, t in activity if now_t - t < 1.0)
+            meter = "▁▂▃▄▅▆▇█"
+            level = min(recent, len(meter) - 1)
+            meter_str = meter[level] * min(recent + 1, 16)
+            stdscr.addstr(3, 2, "MIDI ", curses.color_pair(2) | curses.A_BOLD)
+            stdscr.addstr(3, 7, meter_str, curses.color_pair(1))
+            if note:
+                stdscr.addstr(3, 25, f"{note}  #{count}", curses.color_pair(7))
+
+            # === Rows 4..13: BIG CHORD BOX (fixed height) ===
+            BOX_TOP = 4
+            ART_LINES_MAX = 8  # max lines for ASCII art inside box
+            BOX_NOTES_ROW = BOX_TOP + 1 + ART_LINES_MAX  # row for notes line
+            BOX_BOT = BOX_NOTES_ROW + 1
+            # Total box height: BOX_TOP to BOX_BOT inclusive
+
+            display_chord = chord if chord else "···"
+            border_color = curses.color_pair(3) if chord else curses.color_pair(2)
+            display_color = curses.color_pair(8) | curses.A_BOLD if chord else curses.color_pair(2)
+
+            # Box fills terminal width
+            box_w = max(w - 2, 40)
+
+            # Parse chord into root, quality, bass
+            # e.g. "Bbm7b5/F#" → root="Bb" quality="m7b5" bass="/F#"
+            # e.g. "Csus4" → root="C" quality="sus4" bass=""
+            chord_root = ""
+            chord_quality = ""
+            chord_bass = ""
+            if display_chord and display_chord != "···":
+                tmp = display_chord
+                # Extract bass
+                if "/" in tmp:
+                    slash_idx = tmp.index("/")
+                    chord_bass = tmp[slash_idx:]
+                    tmp = tmp[:slash_idx]
+                # Extract root (letter + optional # or b)
+                if tmp:
+                    chord_root = tmp[0]
+                    if len(tmp) > 1 and tmp[1] in "b#":
+                        chord_root += tmp[1]
+                    chord_quality = tmp[len(chord_root):]
+
+            # Generate ASCII art for ROOT only — always dos_rebel
+            art_lines = []
+            render_target = chord_root if chord_root else display_chord
+            if _figlet and render_target:
+                try:
+                    art = _figlet.figlet_format(render_target, font="dos_rebel")
+                    art_lines = [l for l in art.split('\n') if l.strip()]
+                except Exception:
+                    art_lines = [render_target]
+            if not art_lines:
+                art_lines = [render_target or display_chord]
+
+            # Truncate to max height
+            art_lines = art_lines[:ART_LINES_MAX]
+
+            # Top border
+            stdscr.addstr(BOX_TOP, 1, "┌" + "─" * (box_w - 2) + "┐", border_color)
+
+            # ASCII art lines — vertically centered, quality text to the right
+            v_offset = (ART_LINES_MAX - len(art_lines)) // 2
+            art_actual_w = max((len(l.rstrip()) for l in art_lines), default=0)
+            # Center the art block in the box
+            art_lpad = max(2, (box_w - art_actual_w - len(chord_quality) - 4) // 2)
+            # Position for quality/bass text: right of the art
+            qual_x = art_lpad + art_actual_w + 2
+            mid = len(art_lines) // 2  # vertical middle of art
+
+            for i in range(ART_LINES_MAX):
+                r = BOX_TOP + 1 + i
+                if r >= h - 5:
                     break
-                is_selected = i == current
-                is_active = i == active
+                stdscr.addstr(r, 1, "│" + " " * (box_w - 2) + "│", border_color)
+                art_idx = i - v_offset
+                if 0 <= art_idx < len(art_lines):
+                    line = art_lines[art_idx][:box_w - 4]
+                    stdscr.addstr(r, art_lpad, line, display_color)
+                    # Quality text at vertical center of art
+                    if art_idx == mid - 1 and chord_quality and qual_x + len(chord_quality) < box_w:
+                        stdscr.addstr(r, qual_x, chord_quality,
+                                      curses.color_pair(3) | curses.A_BOLD)
+                    # Bass text one line below quality
+                    if art_idx == mid and chord_bass and qual_x + len(chord_bass) < box_w:
+                        stdscr.addstr(r, qual_x, chord_bass,
+                                      curses.color_pair(7) | curses.A_BOLD)
 
-                if is_selected:
-                    attr = curses.color_pair(6) | curses.A_BOLD
-                    marker = " ▸ "
-                elif is_active:
-                    attr = curses.color_pair(1) | curses.A_BOLD
-                    marker = " ♪ "
-                else:
-                    attr = curses.color_pair(0)
-                    marker = "   "
-
-                line = f"{marker}{p['name']:<20s} GM#{p['program']+1:<4d}"
-                line += f" rev:{p['reverb_room']} cho:{p['chorus_nr']}v"
-
-                if is_selected:
-                    stdscr.addstr(row, 2, " " * min(len(line) + 2, w - 4), curses.color_pair(6))
-
-                stdscr.addstr(row, 2, line[:w-4], attr)
-                row += 1
-
-            # MIDI Activity + Chord Analyzer
-            row += 1
-            if row < h - 12:
-                with studio.lock:
-                    chord = studio.current_chord
-                    alternatives = studio.chord_alternatives[:]
-                    notes_str = studio.current_notes_str
-                    history = studio.chord_history[:]
-                    note = studio.last_note
-                    count = studio.note_count
-                    activity = studio.midi_activity[:]
-                    scales = studio.scale_suggestions[:]
-                    vinfo = studio.voicing_info
-
-                # MIDI Activity — above the chord box (stable position)
-                stdscr.addstr(row, 2, "MIDI", curses.color_pair(2) | curses.A_BOLD)
-                now_t = time.time()
-                recent = sum(1 for _, t in activity if now_t - t < 1.0)
-                meter = "▁▂▃▄▅▆▇█"
-                level = min(recent, len(meter) - 1)
-                meter_str = meter[level] * min(recent + 1, 16)
-                stdscr.addstr(row, 8, meter_str, curses.color_pair(1))
-                if note:
-                    stdscr.addstr(row, 26, f"{note}  #{count}", curses.color_pair(7))
-                row += 1
-
-                # Chord box — always visible, stable position
-                box_w = max(min(w - 4, 52), 20)
-                display_chord = chord if chord else "···"
-                display_color = curses.color_pair(8) | curses.A_BOLD if chord else curses.color_pair(2)
-                border_color = curses.color_pair(3) if chord else curses.color_pair(2)
-
-                stdscr.addstr(row, 2, "┌" + "─" * (box_w - 2) + "┐", border_color)
-                row += 1
-                pad = (box_w - 2 - len(display_chord)) // 2
-                stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", border_color)
-                stdscr.addstr(row, 2 + 1 + pad, display_chord, display_color)
-                row += 1
-                notes_line = notes_str if notes_str else ""
-                # Combine notes + fatness info
-                if vinfo and notes_line:
-                    combined = f"{notes_line}  {vinfo}"
-                else:
-                    combined = notes_line
-                npad = (box_w - 2 - len(combined)) // 2
-                stdscr.addstr(row, 2, "│" + " " * (box_w - 2) + "│", border_color)
-                if combined:
-                    # Notes in magenta, fatness in cyan
-                    stdscr.addstr(row, 2 + 1 + npad, notes_line, curses.color_pair(7))
+            # Notes + voicing line
+            if BOX_NOTES_ROW < h - 3:
+                stdscr.addstr(BOX_NOTES_ROW, 1, "│" + " " * (box_w - 2) + "│", border_color)
+                notes_line = notes_str or ""
+                combined = f"{notes_line}  {vinfo}" if (vinfo and notes_line) else notes_line
+                npad = max(0, (box_w - 2 - len(combined)) // 2)
+                if notes_line:
+                    stdscr.addstr(BOX_NOTES_ROW, 2 + npad, notes_line, curses.color_pair(7))
                     if vinfo:
-                        vpos = 2 + 1 + npad + len(notes_line) + 2
-                        if vpos + len(vinfo) < 2 + box_w - 1:
-                            stdscr.addstr(row, vpos, vinfo, curses.color_pair(2))
-                row += 1
-                stdscr.addstr(row, 2, "└" + "─" * (box_w - 2) + "┘", border_color)
-                row += 1
+                        vpos = 2 + npad + len(notes_line) + 2
+                        if vpos + len(vinfo) < 1 + box_w - 1:
+                            stdscr.addstr(BOX_NOTES_ROW, vpos, vinfo, curses.color_pair(2))
 
-                # Alternatives, scales, history — below box (can vary without shifting box)
-                if row < h - 8:
-                    alt_names = [name for name, is_primary in alternatives if not is_primary]
-                    if alt_names:
-                        alt_str = "or: " + " | ".join(alt_names)
-                        stdscr.addstr(row, 4, alt_str[:w-6], curses.color_pair(2))
-                        row += 1
+            # Bottom border
+            if BOX_BOT < h - 3:
+                stdscr.addstr(BOX_BOT, 1, "└" + "─" * (box_w - 2) + "┘", border_color)
 
-                if row < h - 7 and scales:
-                    for sname, snotes in scales[:2]:
-                        if row >= h - 6:
-                            break
-                        stdscr.addstr(row, 4, f"{sname}:", curses.color_pair(1) | curses.A_BOLD)
-                        stdscr.addstr(row, 4 + len(sname) + 2, snotes[:w - 8 - len(sname)], curses.color_pair(1))
-                        row += 1
+            # === Fixed rows below box ===
+            INFO_START = BOX_BOT + 1
 
-                if row < h - 5 and history:
-                    hist_str = " → ".join(history[-8:])
-                    stdscr.addstr(row, 4, hist_str[:w-6], curses.color_pair(2))
-                row += 1
+            # Row: Alternatives (fixed line)
+            if INFO_START < h - 5:
+                alt_names = [name for name, is_primary in alternatives if not is_primary]
+                if alt_names:
+                    alt_str = "also: " + " │ ".join(alt_names)
+                    stdscr.addstr(INFO_START, 3, alt_str[:w-5], curses.color_pair(2))
 
-            # Signal chain
-            row = h - 3
-            if row > 0:
+            # Row: Scale 1
+            if INFO_START + 1 < h - 4 and scales:
+                sname, snotes = scales[0]
+                stdscr.addstr(INFO_START + 1, 3, f"♫ {sname}: ", curses.color_pair(1) | curses.A_BOLD)
+                stdscr.addstr(INFO_START + 1, 5 + len(sname) + 2, snotes[:w-10-len(sname)], curses.color_pair(1))
+
+            # Row: Scale 2
+            if INFO_START + 2 < h - 4 and len(scales) > 1:
+                sname, snotes = scales[1]
+                stdscr.addstr(INFO_START + 2, 3, f"♫ {sname}: ", curses.color_pair(1) | curses.A_BOLD)
+                stdscr.addstr(INFO_START + 2, 5 + len(sname) + 2, snotes[:w-10-len(sname)], curses.color_pair(1))
+
+            # Row: History
+            if INFO_START + 3 < h - 4 and history:
+                hist_str = " → ".join(history[-10:])
+                stdscr.addstr(INFO_START + 3, 3, hist_str[:w-5], curses.color_pair(2))
+
+            # === Bottom area: Presets (compact horizontal) ===
+            if h - 4 > INFO_START + 4:
+                with studio.lock:
+                    presets = studio.presets[:]
+                    current_p = studio.current
+                    active_p = studio.active_preset
+
+                preset_row = h - 4
+                stdscr.addstr(preset_row, 1, "─" * (w - 2), curses.color_pair(2))
+                preset_row += 1
+                col = 2
+                for i, p in enumerate(presets):
+                    name = p['name']
+                    tag = f" {name} "
+                    if col + len(tag) + 1 >= w:
+                        break
+                    if i == current_p:
+                        stdscr.addstr(preset_row, col, tag, curses.color_pair(6) | curses.A_BOLD)
+                    elif i == active_p:
+                        stdscr.addstr(preset_row, col, tag, curses.color_pair(1) | curses.A_BOLD)
+                    else:
+                        stdscr.addstr(preset_row, col, tag, curses.color_pair(2))
+                    col += len(tag) + 1
+
+            # === Signal chain ===
+            if h - 2 > 0:
                 dev = getattr(studio, 'midi_device_name', 'MIDI') or 'MIDI'
-                # Shorten long device names
                 if len(dev) > 16:
                     dev = dev[:14] + ".."
                 chain = f"{dev} → FluidSynth → Dragonfly → Audio"
-                stdscr.addstr(row, 2, chain, curses.color_pair(2))
+                stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
-            # Help bar
-            row = h - 1
-            if row > 0:
-                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  Enter:Load "
-                stdscr.addstr(row, 0, help_text[:w].ljust(w), curses.color_pair(5))
+            # === Help bar ===
+            if h - 1 > 0:
+                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  ↑↓:Select  Enter:Load "
+                stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
 
             stdscr.refresh()
 
