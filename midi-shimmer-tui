@@ -971,7 +971,8 @@ def draw(stdscr, studio):
             # === Rows 4..13: BIG CHORD BOX (fixed height) ===
             BOX_TOP = 4
             ART_LINES_MAX = 8  # max lines for ASCII art inside box
-            BOX_NOTES_ROW = BOX_TOP + 1 + ART_LINES_MAX  # row for notes line
+            BOX_NAME_ROW = BOX_TOP + 1 + ART_LINES_MAX   # plain text chord name
+            BOX_NOTES_ROW = BOX_NAME_ROW + 1              # notes + voicing
             BOX_BOT = BOX_NOTES_ROW + 1
             # Total box height: BOX_TOP to BOX_BOT inclusive
 
@@ -1002,17 +1003,40 @@ def draw(stdscr, studio):
                         chord_root += tmp[1]
                     chord_quality = tmp[len(chord_root):]
 
-            # Generate ASCII art for ROOT only — always dos_rebel
-            art_lines = []
-            render_target = chord_root if chord_root else display_chord
-            if _figlet and render_target:
+            # Generate ASCII art: root in dos_rebel (8h), quality in ansi_shadow (6h)
+            root_lines = []
+            qual_lines = []
+            render_root = chord_root if chord_root else display_chord
+            if _figlet and render_root:
                 try:
-                    art = _figlet.figlet_format(render_target, font="dos_rebel")
-                    art_lines = [l for l in art.split('\n') if l.strip()]
+                    art = _figlet.figlet_format(render_root, font="dos_rebel")
+                    root_lines = [l for l in art.split('\n') if l.strip()]
                 except Exception:
-                    art_lines = [render_target]
-            if not art_lines:
-                art_lines = [render_target or display_chord]
+                    root_lines = [render_root]
+            if not root_lines:
+                root_lines = [render_root or display_chord]
+            if _figlet and chord_quality:
+                try:
+                    art = _figlet.figlet_format(chord_quality, font="ansi_shadow")
+                    qual_lines = [l for l in art.split('\n') if l.strip()]
+                except Exception:
+                    pass
+
+            # Compose combined lines: root left, quality right (vertically centered)
+            root_w = max((len(l) for l in root_lines), default=0)
+            qual_h = len(qual_lines)
+            root_h = len(root_lines)
+            q_offset = max(0, (root_h - qual_h) // 2)
+            gap = 3
+            art_lines = []
+            for i in range(root_h):
+                r = root_lines[i].ljust(root_w) if i < root_h else " " * root_w
+                qi = i - q_offset
+                if 0 <= qi < qual_h:
+                    q = qual_lines[qi]
+                else:
+                    q = ""
+                art_lines.append(f"{r}{' ' * gap}{q}")
 
             # Truncate to max height
             art_lines = art_lines[:ART_LINES_MAX]
@@ -1020,32 +1044,26 @@ def draw(stdscr, studio):
             # Top border
             stdscr.addstr(BOX_TOP, 1, "┌" + "─" * (box_w - 2) + "┐", border_color)
 
-            # ASCII art lines — vertically centered, quality text to the right
-            v_offset = (ART_LINES_MAX - len(art_lines)) // 2
+            # ASCII art lines — centered in box
             art_actual_w = max((len(l.rstrip()) for l in art_lines), default=0)
-            # Center the art block in the box
-            art_lpad = max(2, (box_w - art_actual_w - len(chord_quality) - 4) // 2)
-            # Position for quality/bass text: right of the art
-            qual_x = art_lpad + art_actual_w + 2
-            mid = len(art_lines) // 2  # vertical middle of art
+            art_lpad = max(2, (box_w - 2 - art_actual_w) // 2)
 
             for i in range(ART_LINES_MAX):
                 r = BOX_TOP + 1 + i
                 if r >= h - 5:
                     break
                 stdscr.addstr(r, 1, "│" + " " * (box_w - 2) + "│", border_color)
-                art_idx = i - v_offset
-                if 0 <= art_idx < len(art_lines):
-                    line = art_lines[art_idx][:box_w - 4]
+                if i < len(art_lines):
+                    line = art_lines[i][:box_w - 4]
                     stdscr.addstr(r, art_lpad, line, display_color)
-                    # Quality text at vertical center of art
-                    if art_idx == mid - 1 and chord_quality and qual_x + len(chord_quality) < box_w:
-                        stdscr.addstr(r, qual_x, chord_quality,
-                                      curses.color_pair(3) | curses.A_BOLD)
-                    # Bass text one line below quality
-                    if art_idx == mid and chord_bass and qual_x + len(chord_bass) < box_w:
-                        stdscr.addstr(r, qual_x, chord_bass,
-                                      curses.color_pair(7) | curses.A_BOLD)
+
+            # Plain text chord name (full name with bass)
+            if BOX_NAME_ROW < h - 3:
+                stdscr.addstr(BOX_NAME_ROW, 1, "│" + " " * (box_w - 2) + "│", border_color)
+                if chord:
+                    name_pad = max(0, (box_w - 2 - len(display_chord)) // 2)
+                    stdscr.addstr(BOX_NAME_ROW, 2 + name_pad, display_chord,
+                                  curses.color_pair(3) | curses.A_BOLD)
 
             # Notes + voicing line
             if BOX_NOTES_ROW < h - 3:
@@ -1091,31 +1109,43 @@ def draw(stdscr, studio):
                 hist_str = " → ".join(history[-10:])
                 stdscr.addstr(INFO_START + 3, 3, hist_str[:w-5], curses.color_pair(2))
 
-            # === Bottom area: Presets (compact horizontal) ===
-            if h - 4 > INFO_START + 4:
-                with studio.lock:
-                    presets = studio.presets[:]
-                    current_p = studio.current
-                    active_p = studio.active_preset
+            # === Preset list (vertical with details) ===
+            with studio.lock:
+                presets = studio.presets[:]
+                current_p = studio.current
+                active_p = studio.active_preset
 
-                preset_row = h - 4
-                stdscr.addstr(preset_row, 1, "─" * (w - 2), curses.color_pair(2))
-                preset_row += 1
-                col = 2
+            preset_start = INFO_START + 5
+            if preset_start < h - 4:
+                stdscr.addstr(preset_start, 1, "─" * (w - 2), curses.color_pair(2))
+                stdscr.addstr(preset_start, 3, " VOICES ", curses.color_pair(2) | curses.A_BOLD)
+                preset_start += 1
+
                 for i, p in enumerate(presets):
-                    name = p['name']
-                    tag = f" {name} "
-                    if col + len(tag) + 1 >= w:
+                    pr = preset_start + i
+                    if pr >= h - 2:
                         break
-                    if i == current_p:
-                        stdscr.addstr(preset_row, col, tag, curses.color_pair(6) | curses.A_BOLD)
-                    elif i == active_p:
-                        stdscr.addstr(preset_row, col, tag, curses.color_pair(1) | curses.A_BOLD)
-                    else:
-                        stdscr.addstr(preset_row, col, tag, curses.color_pair(2))
-                    col += len(tag) + 1
+                    is_selected = i == current_p
+                    is_active = i == active_p
 
-            # === Signal chain ===
+                    if is_selected:
+                        attr = curses.color_pair(6) | curses.A_BOLD
+                        marker = " ▸ "
+                    elif is_active:
+                        attr = curses.color_pair(1) | curses.A_BOLD
+                        marker = " ♪ "
+                    else:
+                        attr = curses.color_pair(0)
+                        marker = "   "
+
+                    line = f"{marker}{p['name']:<20s} GM#{p['program']+1:<4d}"
+                    line += f" rev:{p['reverb_room']} cho:{p['chorus_nr']}v"
+
+                    if is_selected:
+                        stdscr.addstr(pr, 2, " " * min(len(line) + 2, w - 4), curses.color_pair(6))
+                    stdscr.addstr(pr, 2, line[:w-4], attr)
+
+            # === Help bar (bottom 2 lines) ===
             if h - 2 > 0:
                 dev = getattr(studio, 'midi_device_name', 'MIDI') or 'MIDI'
                 if len(dev) > 16:
@@ -1123,9 +1153,8 @@ def draw(stdscr, studio):
                 chain = f"{dev} → FluidSynth → Dragonfly → Audio"
                 stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
-            # === Help bar ===
             if h - 1 > 0:
-                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  ↑↓:Select  Enter:Load "
+                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  ↑↓:Select  Enter/Space:Load "
                 stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
 
             stdscr.refresh()
