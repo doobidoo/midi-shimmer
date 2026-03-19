@@ -99,8 +99,10 @@ def find_midi_keyboard_port():
     return None, ""
 
 # nanoKONTROL2 CCs
-CC_PREV = 43
-CC_NEXT = 44
+CC_PREV = 43    # ◄◄ rewind
+CC_NEXT = 44    # ►► forward
+CC_STOP = 42    # ■ stop — drone off
+CC_PLAY = 41    # ▶ play — drone toggle (not used yet, reserved)
 
 NOTE_NAMES_SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 NOTE_NAMES_FLAT  = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -531,6 +533,11 @@ class MidiStudio:
         self.peak_chord = ""  # best chord seen before all notes released
         self.peak_note_count = 0  # max simultaneous notes for current voicing
         self.chord_analyzer = ChordAnalyzer()
+        # Drone state
+        self.drone_active = False
+        self.drone_note = None       # MIDI note number currently droning
+        self.drone_channel = 1       # Use MIDI channel 2 (0-indexed) for drone
+        self.midi_device_name = ""
 
     def load_presets(self):
         self.presets = []
@@ -587,9 +594,55 @@ class MidiStudio:
                 elif not midi_found:
                     with self.lock:
                         self.status = "Kein MIDI-Keyboard (USB pruefen!)"
+
+                # Auto-reconnect JACK routing
+                self._ensure_jack_routing()
             except Exception:
                 pass
             time.sleep(2)
+
+    def _ensure_jack_routing(self):
+        """Check and restore JACK connections if broken."""
+        try:
+            conns = subprocess.check_output(
+                ["pw-jack", "jack_lsp", "-c"], text=True, timeout=3
+            )
+            routes = [
+                ("fluidsynth:left", "Dragonfly Hall Reverb:audio_in_1"),
+                ("fluidsynth:right", "Dragonfly Hall Reverb:audio_in_2"),
+            ]
+            # Find Scarlett output ports
+            scarlett_fl = ""
+            scarlett_fr = ""
+            for line in conns.splitlines():
+                line = line.strip()
+                if "Scarlett" in line and "playback_FL" in line:
+                    scarlett_fl = line
+                elif "Scarlett" in line and "playback_FR" in line:
+                    scarlett_fr = line
+            if scarlett_fl and scarlett_fr:
+                routes.append(("Dragonfly Hall Reverb:audio_out_1", scarlett_fl))
+                routes.append(("Dragonfly Hall Reverb:audio_out_2", scarlett_fr))
+
+            for src, dst in routes:
+                # Check if connection exists
+                in_section = False
+                connected = False
+                for line in conns.splitlines():
+                    if line.strip() == src:
+                        in_section = True
+                    elif in_section and not line.startswith(" ") and not line.startswith("\t"):
+                        in_section = False
+                    elif in_section and dst in line:
+                        connected = True
+                        break
+                if not connected:
+                    subprocess.run(
+                        ["pw-jack", "jack_connect", src, dst],
+                        capture_output=True, timeout=3
+                    )
+        except Exception:
+            pass
 
     def _note_off(self, note_num):
         """Handle note release (call with lock held)."""
@@ -661,6 +714,7 @@ class MidiStudio:
                         return
                     line = line.strip()
                     if "Note on" in line:
+                        drone_trigger = None
                         with self.lock:
                             self.note_count += 1
                             try:
@@ -668,16 +722,21 @@ class MidiStudio:
                                 note_num = int(parts[0].strip())
                                 vel = int(parts[1].split("velocity")[1].strip()) if "velocity" in parts[1] else 0
                                 self.last_note = f"{NOTE_NAMES[note_num % 12]}{note_num // 12 - 1} vel:{vel}"
-                                if vel > 0:
+
+                                # Drone zone: top octave (MIDI 96-108 = C7-C8)
+                                if note_num >= 96 and vel > 0:
+                                    drone_trigger = 48 + (note_num % 12)
+                                elif vel > 0:
                                     self.held_notes.add(note_num)
-                                    # If re-struck while sustained, move back to held
                                     self.sustained_notes.discard(note_num)
                                 else:
-                                    # Note on with vel 0 = note off
                                     self._note_off(note_num)
                                 self._update_chord()
                             except (IndexError, ValueError):
                                 self.last_note = "..."
+                        # Drone trigger outside lock to avoid deadlock
+                        if drone_trigger is not None:
+                            self.drone_on(drone_trigger)
                             self.midi_activity.append(("NOTE", time.time()))
                             if len(self.midi_activity) > 20:
                                 self.midi_activity.pop(0)
@@ -743,6 +802,8 @@ class MidiStudio:
                         with self.lock:
                             self.current = (self.current - 1) % len(self.presets)
                         self.activate_preset()
+                    elif cc == CC_STOP:
+                        self.drone_off()
                 proc.wait()
             except Exception:
                 pass
@@ -757,6 +818,75 @@ class MidiStudio:
         except Exception:
             pass
         return None
+
+    def _send_raw_midi(self, events):
+        """Send raw MIDI events to FluidSynth via aplaymidi.
+        events: list of (status_byte, data1, data2) tuples.
+        Uses a MIDI file with no note-off for sustained drone notes.
+        """
+        import struct
+        midi = bytearray()
+        midi += b'MThd' + struct.pack('>I', 6) + struct.pack('>HHH', 0, 1, 480)
+        track = bytearray()
+        for ev in events:
+            track += b'\x00' + bytes(ev)
+        track += b'\x00\xFF\x2F\x00'
+        midi += b'MTrk' + struct.pack('>I', len(track)) + track
+        with open("/tmp/shimmer_drone.mid", "wb") as f:
+            f.write(midi)
+        port = self.get_fluid_port()
+        if port:
+            subprocess.run(
+                ["aplaymidi", "-p", f"{port}:0", "/tmp/shimmer_drone.mid"],
+                capture_output=True, timeout=5,
+            )
+
+    def drone_on(self, note):
+        """Start a drone on the given MIDI note."""
+        self.drone_off()
+        with self.lock:
+            self.drone_note = note
+            self.drone_active = True
+        ch = self.drone_channel
+        # Set voice + start note
+        self._send_raw_midi([
+            (0xC0 | ch, 19),           # Program Change: Church Organ (no decay)
+            (0xB0 | ch, 64, 127),      # Sustain Pedal ON
+            (0x90 | ch, note, 70),     # Note On
+        ])
+        # Start re-trigger thread to keep the drone alive
+        threading.Thread(target=self._drone_loop, daemon=True).start()
+
+    def _drone_loop(self):
+        """Re-trigger drone note periodically to prevent fade-out."""
+        while True:
+            time.sleep(8)  # re-trigger before fade completes
+            with self.lock:
+                if not self.drone_active or self.drone_note is None:
+                    return
+                note = self.drone_note
+            ch = self.drone_channel
+            # Soft re-trigger: note off then note on again
+            self._send_raw_midi([
+                (0x80 | ch, note, 0),      # Note Off
+                (0x90 | ch, note, 70),     # Note On again
+            ])
+
+    def drone_off(self):
+        """Stop the current drone."""
+        with self.lock:
+            note = self.drone_note
+            if note is None:
+                return
+            self.drone_note = None
+            self.drone_active = False
+        ch = self.drone_channel
+        # Release sustain pedal + Note Off + All Notes Off
+        self._send_raw_midi([
+            (0xB0 | ch, 64, 0),        # Sustain Pedal OFF
+            (0x80 | ch, note, 0),      # Note Off
+            (0xB0 | ch, 123, 0),       # All Notes Off on drone channel
+        ])
 
     def activate_preset(self):
         with self.lock:
@@ -878,6 +1008,9 @@ def draw(stdscr, studio):
     curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)
     curses.init_pair(7, curses.COLOR_MAGENTA, -1)
     curses.init_pair(8, curses.COLOR_YELLOW, curses.COLOR_BLACK)
+    curses.init_pair(9, curses.COLOR_BLACK, curses.COLOR_WHITE)    # white key
+    curses.init_pair(10, curses.COLOR_BLACK, curses.COLOR_GREEN)   # key held
+    curses.init_pair(11, curses.COLOR_BLACK, curses.COLOR_YELLOW)  # key sustained
 
     try:
         import pyfiglet
@@ -886,6 +1019,7 @@ def draw(stdscr, studio):
         _figlet = None
 
     stdscr.nodelay(True)
+    stdscr.keypad(True)
     last_draw = 0
     draw_interval = 0.08
 
@@ -943,6 +1077,14 @@ def draw(stdscr, studio):
                 stdscr.addstr(1, col, f"{icon} {name}", color)
                 col += len(name) + 4
 
+            # Drone indicator
+            with studio.lock:
+                drone_on = studio.drone_active
+                drone_note = studio.drone_note
+            if drone_on and drone_note is not None:
+                dn = NOTE_NAMES[drone_note % 12] + str(drone_note // 12 - 1)
+                stdscr.addstr(1, col, f"♩ DRONE:{dn}", curses.color_pair(3) | curses.A_BOLD)
+
             # === Row 2: Active preset ===
             stdscr.addstr(2, 2, status[:w-4], curses.color_pair(3))
 
@@ -957,6 +1099,8 @@ def draw(stdscr, studio):
                 activity = studio.midi_activity[:]
                 scales = studio.scale_suggestions[:]
                 vinfo = studio.voicing_info
+                held = set(studio.held_notes)
+                sust = set(studio.sustained_notes)
 
             now_t = time.time()
             recent = sum(1 for _, t in activity if now_t - t < 1.0)
@@ -1082,8 +1226,111 @@ def draw(stdscr, studio):
             if BOX_BOT < h - 3:
                 stdscr.addstr(BOX_BOT, 1, "└" + "─" * (box_w - 2) + "┘", border_color)
 
+            # === Piano keyboard visualization ===
+            # Realistic piano: white keys = white bg, black keys = dark blocks
+            # Upper row(s): black+white key areas; Lower row: white keys with labels
+            # Layout per octave (21 cols = 7 white keys × 3 chars):
+            #   Upper: white bg cells with black key dark overlays
+            #   Lower: │C3│D │E │F │G │A │B │
+            # Black key positions per octave (2 cols each, overlaid on upper rows):
+            #   C#: cols 2-3, D#: cols 5-6, F#: cols 11-12, G#: cols 14-15, A#: cols 17-18
+            KBD_OCT_W = 21
+            # Upper-row map: for each col 0-20, (is_black, semitone)
+            _KU = [(0,0),(0,0),(1,1),(1,1),(0,2),(1,3),(1,3),
+                   (0,4),(0,4),(0,5),(0,5),(1,6),(1,6),
+                   (0,7),(1,8),(1,8),(0,9),(1,10),(1,10),(0,11),(0,11)]
+            _BLK_OFFS = [(1,2),(3,5),(6,11),(8,14),(10,17)]
+            _WK_SEMS = [(0,'C'),(2,'D'),(4,'E'),(5,'F'),(7,'G'),(9,'A'),(11,'B')]
+
+            num_octaves = min(5, (box_w - 4) // KBD_OCT_W)
+            KBD_TOP = BOX_BOT + 1
+            # Adaptive height: 2 upper rows + border on large terminals
+            avail = h - 3 - KBD_TOP
+            if num_octaves >= 2 and avail >= 4:
+                n_upper = 2 if avail >= 8 else 1
+                has_border = avail >= 6
+                start_oct = max(2, 5 - (num_octaves + 1) // 2)
+                inner_w = num_octaves * KBD_OCT_W
+                kbd_total_w = inner_w + 1
+                kbd_x = 1 + max(0, (box_w - kbd_total_w) // 2)
+
+                # Colors
+                c_wk = curses.color_pair(9)                       # white key
+                c_wk_h = curses.color_pair(10)                    # white key held
+                c_wk_s = curses.color_pair(11)                    # white key sustained
+                c_bk = curses.color_pair(2) | curses.A_DIM        # black key inactive
+                c_bk_h = curses.color_pair(10)                    # black key held
+                c_bk_s = curses.color_pair(11)                    # black key sustained
+                c_brd = curses.color_pair(2)                      # borders
+
+                cur_row = KBD_TOP
+                # Optional top border
+                if has_border:
+                    stdscr.addstr(cur_row, kbd_x, "┌" + "─" * (inner_w - 1) + "┐", c_brd)
+                    cur_row += 1
+
+                # Upper rows: white bg base + black key overlays
+                for ri in range(n_upper):
+                    r = cur_row + ri
+                    # 1) Fill white keys (3 spaces each, with white bg)
+                    for oi in range(num_octaves):
+                        mb = (start_oct + oi) * 12
+                        ox = kbd_x + oi * KBD_OCT_W
+                        for wi, (sem, _) in enumerate(_WK_SEMS):
+                            x = ox + wi * 3
+                            mn = mb + sem
+                            c = c_wk_h if mn in held else c_wk_s if mn in sust else c_wk
+                            stdscr.addstr(r, x, "   ", c)
+                    # 2) Overlay black keys (2 chars each)
+                    for oi in range(num_octaves):
+                        mb = (start_oct + oi) * 12
+                        ox = kbd_x + oi * KBD_OCT_W
+                        for sem, coff in _BLK_OFFS:
+                            x = ox + coff
+                            mn = mb + sem
+                            if mn in held:
+                                stdscr.addstr(r, x, "  ", c_bk_h)
+                            elif mn in sust:
+                                stdscr.addstr(r, x, "  ", c_bk_s)
+                            else:
+                                stdscr.addstr(r, x, "░░", c_bk)
+                    # 3) Separators at E-F / B-C gaps + walls
+                    stdscr.addstr(r, kbd_x, "│", c_brd)
+                    stdscr.addstr(r, kbd_x + inner_w, "│", c_brd)
+                    for oi in range(num_octaves):
+                        ox = kbd_x + oi * KBD_OCT_W
+                        stdscr.addstr(r, ox + 9, "│", c_brd)  # E-F
+                        if oi > 0:
+                            stdscr.addstr(r, ox, "│", c_brd)  # B-C
+                cur_row += n_upper
+
+                # Lower row: white keys only with labels
+                r = cur_row
+                for oi in range(num_octaves):
+                    mb = (start_oct + oi) * 12
+                    ox = kbd_x + oi * KBD_OCT_W
+                    o_num = str(start_oct + oi - 1)
+                    for wi, (sem, name) in enumerate(_WK_SEMS):
+                        x = ox + wi * 3
+                        mn = mb + sem
+                        c = c_wk_h if mn in held else c_wk_s if mn in sust else c_wk
+                        stdscr.addstr(r, x, "│", c_brd)
+                        lbl = (name + o_num) if name == 'C' else (name + " ")
+                        stdscr.addstr(r, x + 1, lbl[:2], c)
+                stdscr.addstr(r, kbd_x + inner_w, "│", c_brd)
+                cur_row += 1
+
+                # Optional bottom border
+                if has_border:
+                    stdscr.addstr(cur_row, kbd_x, "└" + "─" * (inner_w - 1) + "┘", c_brd)
+                    cur_row += 1
+
+                KBD_HEIGHT = cur_row - KBD_TOP
+            else:
+                KBD_HEIGHT = 0
+
             # === Fixed rows below box ===
-            INFO_START = BOX_BOT + 1
+            INFO_START = BOX_BOT + 1 + KBD_HEIGHT
 
             # Row: Alternatives (fixed line)
             if INFO_START < h - 5:
@@ -1154,12 +1401,17 @@ def draw(stdscr, studio):
                 stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
             if h - 1 > 0:
-                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  ↑↓:Select  Enter/Space:Load "
+                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  D:Drone-Off  ↑↓:Select  Enter:Load  Top-Oct:Drone "
                 stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
 
             stdscr.refresh()
 
-            # Input (already read above)
+        except curses.error:
+            pass
+
+        # Input handling — OUTSIDE the drawing try/except
+        # so curses drawing errors don't swallow key events
+        try:
             if key == -1:
                 continue
             elif key in (ord('q'), 27):  # q or Esc
@@ -1177,6 +1429,8 @@ def draw(stdscr, studio):
                     studio.current = (studio.current + 1) % len(studio.presets)
             elif key in (10, 32):  # Enter or Space
                 studio.activate_preset()
+            elif key == ord('D'):
+                studio.drone_off()
             elif key == ord('d'):
                 subprocess.Popen(
                     ["pw-jack", "DragonflyHallReverb"],
@@ -1185,9 +1439,6 @@ def draw(stdscr, studio):
                 )
             elif key == ord('r'):
                 threading.Thread(target=studio.restart_fluid, daemon=True).start()
-
-        except curses.error:
-            pass
         except Exception as e:
             studio.running = False
             raise
