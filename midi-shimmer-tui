@@ -673,8 +673,14 @@ class MidiStudio:
             if num_notes >= self.peak_note_count and num_notes >= 3:
                 self.peak_chord = chord
                 self.peak_note_count = num_notes
+            # Add to history when chord name changes (live, not just on release)
+            if self.peak_chord and num_notes >= 3:
+                if not self.chord_history or self.chord_history[-1] != self.peak_chord:
+                    self.chord_history.append(self.peak_chord)
+                    if len(self.chord_history) > 12:
+                        self.chord_history.pop(0)
         else:
-            # All notes released — commit peak chord to history
+            # All notes released — commit final peak chord if not yet added
             if self.peak_chord:
                 if not self.chord_history or self.chord_history[-1] != self.peak_chord:
                     self.chord_history.append(self.peak_chord)
@@ -1225,6 +1231,11 @@ def draw(stdscr, studio):
             # Bottom border
             if BOX_BOT < h - 3:
                 stdscr.addstr(BOX_BOT, 1, "└" + "─" * (box_w - 2) + "┘", border_color)
+                # Breadcrumb integrated into bottom border
+                if history:
+                    hist_str = " " + " → ".join(history[-10:]) + " "
+                    hist_str = hist_str[:box_w - 4]
+                    stdscr.addstr(BOX_BOT, 3, hist_str, curses.color_pair(2))
 
             # === Piano keyboard visualization ===
             # Realistic piano: white keys = white bg, black keys = dark blocks
@@ -1351,18 +1362,13 @@ def draw(stdscr, studio):
                 stdscr.addstr(INFO_START + 2, 3, f"♫ {sname}: ", curses.color_pair(1) | curses.A_BOLD)
                 stdscr.addstr(INFO_START + 2, 5 + len(sname) + 2, snotes[:w-10-len(sname)], curses.color_pair(1))
 
-            # Row: History
-            if INFO_START + 3 < h - 4 and history:
-                hist_str = " → ".join(history[-10:])
-                stdscr.addstr(INFO_START + 3, 3, hist_str[:w-5], curses.color_pair(2))
-
             # === Preset list (vertical with details) ===
             with studio.lock:
                 presets = studio.presets[:]
                 current_p = studio.current
                 active_p = studio.active_preset
 
-            preset_start = INFO_START + 5
+            preset_start = INFO_START + 4
             if preset_start < h - 4:
                 stdscr.addstr(preset_start, 1, "─" * (w - 2), curses.color_pair(2))
                 stdscr.addstr(preset_start, 3, " VOICES ", curses.color_pair(2) | curses.A_BOLD)
