@@ -705,25 +705,16 @@ class MidiStudio:
         self.voicing_info = ChordAnalyzer.voicing_info(sounding)
         num_notes = len(sounding)
 
-        now = time.time()
-
         if chord:
             self.current_chord = chord
             # Track the chord at peak voicing (most simultaneous notes)
             if num_notes >= self.peak_note_count and num_notes >= 3:
                 self.peak_chord = chord
                 self.peak_note_count = num_notes
-            # Commit pending chord if it was stable long enough
-            if self._pending_chord and now - self._pending_since >= self._chord_settle_s:
-                if not self.chord_history or self.chord_history[-1] != self._pending_chord:
-                    self.chord_history.append(self._pending_chord)
-                    if len(self.chord_history) > 24:
-                        self.chord_history.pop(0)
-                self._pending_chord = ""
             # Update pending: reset timer when peak chord changes
             if self.peak_chord and self.peak_chord != self._pending_chord:
                 self._pending_chord = self.peak_chord
-                self._pending_since = now
+                self._pending_since = time.time()
         else:
             # All notes released — commit pending chord immediately
             commit = self._pending_chord or self.peak_chord
@@ -1224,6 +1215,14 @@ def draw(stdscr, studio):
                 vinfo = studio.voicing_info
                 held = set(studio.held_notes)
                 sust = set(studio.sustained_notes)
+                # Commit pending chord if stable long enough
+                if studio._pending_chord and time.time() - studio._pending_since >= studio._chord_settle_s:
+                    if not studio.chord_history or studio.chord_history[-1] != studio._pending_chord:
+                        studio.chord_history.append(studio._pending_chord)
+                        if len(studio.chord_history) > 24:
+                            studio.chord_history.pop(0)
+                    studio._pending_chord = ""
+                    history = studio.chord_history[:]
 
             now_t = time.time()
             recent = sum(1 for _, t in activity if now_t - t < 1.0)
@@ -1348,11 +1347,21 @@ def draw(stdscr, studio):
             # Bottom border
             if BOX_BOT < h - 3:
                 stdscr.addstr(BOX_BOT, 1, "└" + "─" * (box_w - 2) + "┘", border_color)
-                # Breadcrumb integrated into bottom border
+                # Breadcrumb integrated into bottom border (show tail end)
                 if history:
-                    hist_str = " " + " → ".join(history) + " "
-                    hist_str = hist_str[:box_w - 4]
-                    stdscr.addstr(BOX_BOT, 3, hist_str, curses.color_pair(2))
+                    max_w = box_w - 6  # leave room for └── and ──┘
+                    # Build from the end so most recent chords are always visible
+                    parts = []
+                    total = 0
+                    for ch_name in reversed(history):
+                        addition = (" → " + ch_name) if parts else ch_name
+                        if total + len(addition) > max_w:
+                            break
+                        parts.append(ch_name)
+                        total += len(addition)
+                    parts.reverse()
+                    hist_str = " " + " → ".join(parts) + " "
+                    stdscr.addstr(BOX_BOT, 3, hist_str[:max_w], curses.color_pair(2))
 
             # === Piano keyboard visualization ===
             # Realistic piano: white keys = white bg, black keys = dark blocks
@@ -1524,7 +1533,7 @@ def draw(stdscr, studio):
                 stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
             if h - 1 > 0:
-                help_text = " q:Quit  Q:Stop  r:Restart  d:Dragonfly  D:Drone-Off  </>:Drone-Voice  ↑↓:Select  Enter:Load  Top-Oct:Drone "
+                help_text = " q:Quit  Q:Stop  r:Restart  d:Dragonfly  D:Drone-Off  </>:Drone-Voice  c:Clear  ↑↓:Select  Enter:Load "
                 stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
 
             stdscr.refresh()
@@ -1564,6 +1573,9 @@ def draw(stdscr, studio):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+            elif key == ord('c'):
+                with studio.lock:
+                    studio.chord_history.clear()
             elif key == ord('r'):
                 threading.Thread(target=studio.restart_fluid, daemon=True).start()
         except Exception as e:

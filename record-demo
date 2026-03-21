@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# record-demo — Record midi-shimmer TUI session with audio
+# Captures: asciinema terminal + Scarlett output mix + Scarlett input (S90 ES)
+# Output:   demo.cast (terminal) + demo.wav (mixed audio) + demo.mp4 (combined)
+set -euo pipefail
+
+OUTDIR="${1:-$(pwd)}"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+CAST="$OUTDIR/demo_${TIMESTAMP}.cast"
+WAV="$OUTDIR/demo_${TIMESTAMP}.wav"
+MP4="$OUTDIR/demo_${TIMESTAMP}.mp4"
+
+# Audio sources
+SCARLETT_OUT="alsa_output.usb-Focusrite_Scarlett_2i4_USB-00.analog-surround-40"
+SCARLETT_IN="alsa_input.usb-Focusrite_Scarlett_2i4_USB-00.analog-stereo"
+
+# Temp files for separate recordings
+WAV_MIX="/tmp/shimmer_rec_mix_$$.wav"
+WAV_KBD="/tmp/shimmer_rec_kbd_$$.wav"
+
+cleanup() {
+    rm -f "$WAV_MIX" "$WAV_KBD"
+}
+trap cleanup EXIT
+
+echo "╔═══════════════════════════════════════════════╗"
+echo "║        midi-shimmer Demo Recorder             ║"
+echo "╠═══════════════════════════════════════════════╣"
+echo "║  Terminal  → $CAST"
+echo "║  Audio     → $WAV"
+echo "║                                               ║"
+echo "║  Recording sources:                           ║"
+echo "║    🎹 Scarlett Output (FluidSynth+Dragonfly)  ║"
+echo "║    🎵 Scarlett Input  (Yamaha S90 ES)         ║"
+echo "║                                               ║"
+echo "║  Press q in the TUI to stop recording.        ║"
+echo "╚═══════════════════════════════════════════════╝"
+echo ""
+
+# Check dependencies
+for cmd in asciinema pw-record ffmpeg; do
+    if ! command -v "$cmd" &>/dev/null; then
+        echo "ERROR: $cmd not found. Please install it."
+        exit 1
+    fi
+done
+
+# Start audio recording: Scarlett output monitor (FluidSynth + Dragonfly mix)
+pw-record --target "$SCARLETT_OUT" --rate 48000 --channels 2 --format s16 "$WAV_MIX" &
+PID_MIX=$!
+echo "● Recording Scarlett output mix (PID $PID_MIX)"
+
+# Start audio recording: Scarlett input (Yamaha S90 ES direct)
+pw-record --target "$SCARLETT_IN" --rate 48000 --channels 2 --format s16 "$WAV_KBD" &
+PID_KBD=$!
+echo "● Recording Scarlett input / S90 ES (PID $PID_KBD)"
+
+sleep 0.5
+
+# Start asciinema with the TUI — blocks until exit
+echo "● Starting asciinema + midi-shimmer-tui..."
+echo ""
+asciinema rec --cols 120 --rows 35 --command "midi-shimmer-tui" "$CAST"
+
+# Stop audio recordings
+echo ""
+echo "● Stopping audio recordings..."
+kill "$PID_MIX" 2>/dev/null && wait "$PID_MIX" 2>/dev/null || true
+kill "$PID_KBD" 2>/dev/null && wait "$PID_KBD" 2>/dev/null || true
+
+# Mix both audio sources into one WAV
+echo "● Mixing audio sources..."
+if [ -f "$WAV_MIX" ] && [ -f "$WAV_KBD" ]; then
+    ffmpeg -y -i "$WAV_MIX" -i "$WAV_KBD" \
+        -filter_complex "[0:a][1:a]amix=inputs=2:duration=longest:dropout_transition=2[out]" \
+        -map "[out]" -ar 48000 "$WAV" 2>/dev/null
+    echo "    Mixed: Scarlett output + S90 ES input → $WAV"
+elif [ -f "$WAV_MIX" ]; then
+    mv "$WAV_MIX" "$WAV"
+    echo "    (Only Scarlett output recorded — no input signal)"
+else
+    echo "    WARNING: No audio recorded"
+fi
+
+echo "● Recordings saved:"
+echo "    Terminal: $CAST"
+echo "    Audio:    $WAV"
+
+# Combine into MP4
+echo ""
+echo "● Generating combined video..."
+if command -v agg &>/dev/null && [ -f "$WAV" ]; then
+    GIF="/tmp/shimmer_rec_$$.gif"
+    agg --cols 120 --rows 35 "$CAST" "$GIF" 2>/dev/null
+    ffmpeg -y -i "$GIF" -i "$WAV" \
+        -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" \
+        -c:v libx264 -pix_fmt yuv420p \
+        -c:a aac -b:a 192k \
+        -shortest "$MP4" 2>/dev/null
+    rm -f "$GIF"
+    echo "    Video: $MP4"
+else
+    echo "    (skipped MP4 — install 'agg' for combined video)"
+    echo "    Install: cargo install --git https://github.com/asciinema/agg"
+fi
+
+echo ""
+echo "✓ Done!"
+echo "  Play terminal:  asciinema play $CAST"
+echo "  Upload:         asciinema upload $CAST"
+[ -f "$MP4" ] && echo "  Play video:     mpv $MP4"

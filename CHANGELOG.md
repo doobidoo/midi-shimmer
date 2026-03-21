@@ -8,6 +8,8 @@
 - **nanoKONTROL2 drone control** — Play button toggles drone on/off, Stop kills drone, knob 7 selects drone voice (MainStage-style workflow)
 - **Chord history breadcrumb** — Integrated into chord box bottom border, shows full progression history
 - **Version display** — Version number shown in TUI title bar
+- **Demo recorder** — `record-demo` script captures terminal (asciinema) + audio (Scarlett output mix + S90 ES input) and combines into MP4
+- **Clear history** — `c` key resets chord breadcrumb
 
 ### Improvements
 - **Smarter chord history** — Chords must be stable for 400ms before being added to breadcrumb; filters out intermediate build-up states (C5→Cm→Cm7→Cm9 now just shows Cm9)

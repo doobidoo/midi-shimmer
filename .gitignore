@@ -1,0 +1,5 @@
+__pycache__/
+*.cast
+*.wav
+*.mp4
+*.gif
