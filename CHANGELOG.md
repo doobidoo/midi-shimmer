@@ -11,6 +11,9 @@
 - **Demo recorder** — `record-demo` script captures terminal (asciinema) + audio (Scarlett output mix + S90 ES input) and combines into MP4
 - **Clear history** — `c` key resets chord breadcrumb
 
+- **Bluetooth MIDI** — `b` key opens BLE MIDI overlay: scan, pair, connect, disconnect, forget. Auto-reconnect with backoff. Status indicator in header bar
+- **`.gitignore`** — Excludes recordings and pycache from repo
+
 ### Improvements
 - **Smarter chord history** — Chords must be stable for 400ms before being added to breadcrumb; filters out intermediate build-up states (C5→Cm→Cm7→Cm9 now just shows Cm9)
 - **Longer history buffer** — Up to 24 chords stored, display fills available box width

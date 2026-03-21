@@ -17,8 +17,9 @@ MIDI Keyboard → FluidSynth (PipeWire-JACK) → Dragonfly Hall Reverb → Audio
 | File | Description |
 |------|-------------|
 | `midi-shimmer` | Main startup script — launches FluidSynth + Dragonfly, routes JACK, runs watchdog |
-| `midi-shimmer-tui` | Curses terminal UI — preset browser, chord analyzer, MIDI monitor |
+| `midi-shimmer-tui` | Curses terminal UI — preset browser, chord analyzer, piano keyboard, MIDI monitor |
 | `midi-preset-switcher` | nanoKONTROL2 daemon — listens for transport buttons to switch presets |
+| `record-demo` | Demo recorder — captures terminal (asciinema) + audio (Scarlett mix + S90 ES) → MP4 |
 | `presets/*.conf` | Preset configurations for FluidSynth (GM program, reverb, chorus) |
 | `install.sh` | Installs scripts to `~/bin/` and presets to `~/.config/midi-studio/presets/` |
 
@@ -30,10 +31,12 @@ MIDI Keyboard → FluidSynth (PipeWire-JACK) → Dragonfly Hall Reverb → Audio
 - `dragonfly-reverb-standalone` — Shimmer reverb effect
 - `fluid-soundfont-gm` — FluidR3 GM Soundfont at `/usr/share/sounds/sf2/FluidR3_GM.sf2`
 - `alsa-utils` — `aconnect`, `aseqdump`, `aplaymidi` for MIDI routing
-- `python3` — TUI and preset switcher
+- `python3`, `pyfiglet` — TUI and preset switcher
 - A USB-MIDI keyboard (tested with Yamaha S90ES)
 - Optional: KORG nanoKONTROL2 for hardware preset switching
 - Optional: Focusrite Scarlett (or other USB audio interface)
+- Optional: `asciinema`, `agg`, `ffmpeg` — for `record-demo` script
+- Optional: `midi-bt-connect` — for Bluetooth MIDI support
 
 ### Install dependencies (Debian/Ubuntu)
 
@@ -84,30 +87,27 @@ A curses-based terminal interface providing live monitoring, preset management, 
 ### Layout
 
 ```
-══════════════════ MIDI SHIMMER ══════════════════
-STATUS  ● FluidSynth  ● Dragonfly  ○ nanoKONTROL2
-  Bereit
-
-PRESETS (↑↓ select, Enter load, ◄◄/►► nano)
---------------------------------------------------
- ▸ Warm Shimmer        GM#90  rev:0.9 cho:5v
-   Bowed Glass         GM#93  rev:0.9 cho:5v
-   Halo Pad            GM#95  rev:0.9 cho:5v
- ♪ Atmosphere          GM#100 rev:0.9 cho:5v
-   Rhodes EP           GM#5   rev:0.5 cho:3v
-
-CHORD  Cmaj7
-  or: Am9/C
-  C4 E4 G4 B4
-  Scales:
-    Ionian: C D E F G A B
-    Lydian: C D E F# G A B
-  Dm7 → G7 → Cmaj7
-
-MIDI  ▅▅▅▅▅▅         B4 vel:92  #347
-
+──────────── MIDI SHIMMER v0.5.0 ────────────
+● FluidSynth  ● Dragonfly  ○ nanoKONTROL2  ♩ Drone: Church Organ
+Preset: Warm Shimmer
+MIDI ▅▅▅▅  B4 vel:92  #347
+┌──────────────────────────────────────────────────┐
+│                                                  │
+│   ██████                       ████████          │
+│   ██   ██  ██████████  ██████      ██  ████████  │
+│   ██████  ██  ██  ██   █          ██       ██    │
+│   ██   ██ ██  ██  ██  ██████     ██    ████████  │
+│                                                  │
+│                    Bbmaj7                        │
+│         Bb D F A    4v Σ24st open                │
+└── Dm7 → G7 → Cmaj7 → Fm7 → Bbmaj7 ─────────────┘
+│ ░░  ░░   ░░  ░░  ░░ │ ░░  ░░   ░░  ░░  ░░ │
+│ ░░  ░░   ░░  ░░  ░░ │ ░░  ░░   ░░  ░░  ░░ │
+│C2│D │E │F │G │A │B │C3│D │E │F │G │A │B │
+also: Gm9 │ Dm11/Bb
+♫ Lydian: Bb C D E F G A
 S90ES → FluidSynth → Dragonfly → Scarlett
- q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  Enter:Load
+ q:Quit Q:Stop r:Restart d:Dragonfly D:Drone-Off </>:Drone-Voice c:Clear b:Bluetooth
 ```
 
 ### TUI Keybindings
@@ -116,16 +116,22 @@ S90ES → FluidSynth → Dragonfly → Scarlett
 |-----|----------|
 | `↑`/`↓` or `j`/`k` | Navigate preset list |
 | `Enter` or `Space` | Load selected preset |
+| `<` or `,` | Previous drone voice |
+| `>` or `.` | Next drone voice |
+| `D` | Drone off |
+| `c` | Clear chord history breadcrumb |
+| `b` | Open Bluetooth MIDI menu |
 | `d` | Open Dragonfly Reverb GUI |
 | `r` | Restart FluidSynth with current preset |
 | `q` or `Esc` | Quit TUI (audio keeps running) |
 | `Q` | Quit TUI and stop all audio processes |
+| Top octave (C7-C8) | Trigger drone on that note |
 
 ### Status Indicators
 
 - **● green** — Component is running
 - **○ red** — Component not detected
-- Monitors: FluidSynth, Dragonfly Hall Reverb, nanoKONTROL2
+- Monitors: FluidSynth, Dragonfly Hall Reverb, nanoKONTROL2, Bluetooth
 
 ### Preset Browser
 
@@ -209,10 +215,39 @@ Scales are transposed to the chord root and displayed with full note spellings.
 
 ### Chord History (Breadcrumb)
 
-- Shows the last 12 played chords as a progression: `Dm7 → G7 → Cmaj7`
-- A chord is recorded only after **all notes are released** (captures the full voicing, not intermediate states)
+- Integrated into the chord box bottom border: `└── Dm7 → G7 → Cmaj7 ──┘`
+- A chord is committed after **400ms of stability** — filters out intermediate build-up states (C5→Cm→Cm7→Cm9 → only Cm9 appears)
+- Also commits on note release for the final voicing
+- Up to 24 chords stored, display shows the most recent that fit the box width
 - Uses the voicing with the most simultaneous notes (≥ 3)
 - Consecutive duplicate chords are suppressed
+- Press `c` to clear the history
+
+### Piano Keyboard Visualization
+
+- Realistic piano display below the chord box
+- **White keys** — white background, highlighted green when held, yellow when sustained by pedal
+- **Black keys** — dim `░░` pattern, highlighted green/yellow when active
+- Thin separators at E-F and B-C boundaries (like a real keyboard)
+- Range: C2-B5 (adaptive based on terminal width, 2-5 octaves)
+- Adaptive height: 2 key rows + borders on tall terminals, 1 row on compact
+
+### Drone
+
+- Play notes in the **top octave (C7-C8)** on your MIDI keyboard to trigger a drone
+- Drone plays on a separate MIDI channel using a dedicated sustaining voice
+- **26 drone voices**: organs, strings, pads, brass, choir — all sustain naturally
+- Select voice with `<`/`>` keys or nanoKONTROL2 knob 7
+- Toggle on/off with nanoKONTROL2 Play button, kill with `D` or Stop button
+- Periodic re-trigger keeps the drone alive (every 6 seconds)
+- Clean cutoff: All Sound Off + reverb/chorus/volume reset eliminates tail
+
+### Bluetooth MIDI
+
+- Press `b` to open the Bluetooth MIDI overlay
+- Scan for BLE MIDI devices, pair, connect, disconnect, forget
+- Saved device auto-reconnects with backoff (checks every 10s)
+- Status indicator in the header bar (● green = connected)
 
 ---
 
@@ -266,10 +301,34 @@ The KORG nanoKONTROL2 is automatically detected and used for hardware control.
 |---------|-----|----------|
 | Fader 2 | CC 1 | Modulation wheel |
 | Fader 8 | CC 7 | Master volume |
+| Knob 7 | CC 22 | Drone voice select (0-127 → 26 voices) |
+| Slider 7 | CC 6 | Drone voice select (alternative) |
 | ◄◄ (Rewind) | CC 43 | Previous preset |
 | ►► (Forward) | CC 44 | Next preset |
+| ▶ (Play) | CC 41 | Toggle drone on/off |
+| ■ (Stop) | CC 42 | Drone off |
 
 The transport buttons (◄◄/►►) cycle through presets in both the standalone `midi-preset-switcher` and the TUI.
+
+---
+
+## Demo Recording
+
+The `record-demo` script captures a complete demo session:
+
+```bash
+./record-demo              # Outputs to current directory
+./record-demo ~/Videos     # Outputs to specified directory
+```
+
+Captures simultaneously:
+- **Terminal** — asciinema recording (`.cast`)
+- **Scarlett output** — FluidSynth + Dragonfly mix
+- **Scarlett input** — Yamaha S90 ES direct sound
+
+After recording, automatically mixes audio and combines with terminal into MP4 (requires `agg` and `ffmpeg`).
+
+Press `q` in the TUI to stop recording.
 
 ---
 

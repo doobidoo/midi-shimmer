@@ -576,6 +576,125 @@ class MidiStudio:
         ]
         self.drone_voice_idx = 0     # current drone voice selection
         self.midi_device_name = ""
+        # Bluetooth state
+        self.bt_mode = False         # BT menu overlay active
+        self.bt_scan_results = []    # [(mac, name), ...]
+        self.bt_scanning = False
+        self.bt_selected = 0         # cursor in scan results
+        self.bt_status = ""          # status message
+        self.bt_saved_mac = ""
+        self.bt_saved_name = ""
+        self.bt_connected = False
+        self.bt_last_reconnect = 0.0
+        self._bt_load_config()
+
+    # --- Bluetooth methods ---
+
+    def _bt_load_config(self):
+        """Load saved BLE MIDI device from config."""
+        conf = os.path.expanduser("~/.config/midi-studio/bluetooth.conf")
+        if os.path.isfile(conf):
+            with open(conf) as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("BT_DEVICE_MAC="):
+                        self.bt_saved_mac = line.split("=", 1)[1].strip('"')
+                    elif line.startswith("BT_DEVICE_NAME="):
+                        self.bt_saved_name = line.split("=", 1)[1].strip('"')
+
+    def _bt_run(self, args):
+        """Run midi-bt-connect subcommand, return (success, output)."""
+        try:
+            r = subprocess.run(
+                ["midi-bt-connect"] + args,
+                capture_output=True, text=True, timeout=30
+            )
+            return r.returncode == 0, r.stdout.strip()
+        except Exception as e:
+            return False, str(e)
+
+    def bt_scan(self):
+        """Scan for BLE MIDI devices (runs in thread)."""
+        with self.lock:
+            self.bt_scanning = True
+            self.bt_status = "Scanne..."
+            self.bt_scan_results = []
+        ok, out = self._bt_run(["scan"])
+        results = []
+        for line in out.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and ":" in parts[0]:
+                results.append((parts[0], parts[1]))
+        with self.lock:
+            self.bt_scan_results = results
+            self.bt_scanning = False
+            self.bt_status = f"{len(results)} Gerät(e) gefunden" if results else "Keine Geräte gefunden"
+            self.bt_selected = 0
+
+    def bt_pair(self, mac):
+        """Pair + connect a BLE MIDI device (runs in thread)."""
+        with self.lock:
+            self.bt_status = f"Pairing {mac}..."
+        ok, out = self._bt_run(["pair", mac])
+        with self.lock:
+            if ok:
+                self.bt_status = "Verbunden!"
+                self._bt_load_config()
+                self.bt_connected = True
+            else:
+                self.bt_status = "Pairing fehlgeschlagen"
+
+    def bt_connect(self, mac=None):
+        """Connect to saved or specified device (runs in thread)."""
+        if not mac:
+            mac = self.bt_saved_mac
+        if not mac:
+            return
+        with self.lock:
+            self.bt_status = "Verbinde..."
+        ok, _ = self._bt_run(["connect", mac])
+        with self.lock:
+            if ok:
+                self.bt_status = "Verbunden!"
+                self.bt_connected = True
+            else:
+                self.bt_status = "Verbindung fehlgeschlagen"
+
+    def bt_disconnect(self):
+        """Disconnect BLE MIDI device (runs in thread)."""
+        with self.lock:
+            self.bt_status = "Trenne..."
+        self._bt_run(["disconnect"])
+        with self.lock:
+            self.bt_connected = False
+            self.bt_status = "Getrennt"
+
+    def bt_forget(self):
+        """Forget saved BLE MIDI device (runs in thread)."""
+        self._bt_run(["forget"])
+        with self.lock:
+            self.bt_saved_mac = ""
+            self.bt_saved_name = ""
+            self.bt_connected = False
+            self.bt_status = "Gerät vergessen"
+
+    def bt_check_connection(self):
+        """Check if saved BT device is connected, auto-reconnect if needed."""
+        if not self.bt_saved_mac:
+            return
+        ok, out = self._bt_run(["status"])
+        with self.lock:
+            was_connected = self.bt_connected
+            self.bt_connected = ok
+        # Auto-reconnect with backoff
+        if not ok and self.bt_saved_mac:
+            now = time.time()
+            if now - self.bt_last_reconnect > 10:
+                self.bt_last_reconnect = now
+                self._bt_run(["connect", self.bt_saved_mac])
+                ok2, _ = self._bt_run(["status"])
+                with self.lock:
+                    self.bt_connected = ok2
 
     def load_presets(self):
         self.presets = []
@@ -635,6 +754,8 @@ class MidiStudio:
 
                 # Auto-reconnect JACK routing
                 self._ensure_jack_routing()
+                # BLE MIDI connection check (every other cycle)
+                self.bt_check_connection()
             except Exception:
                 pass
             time.sleep(2)
@@ -1181,7 +1302,8 @@ def draw(stdscr, studio):
                 nano = studio.nano_running
 
             col = 2
-            for name, ok in [("FluidSynth", fluid), ("Dragonfly", dragon), ("nanoKONTROL2", nano)]:
+            bt_on = studio.bt_connected
+            for name, ok in [("FluidSynth", fluid), ("Dragonfly", dragon), ("nanoKONTROL2", nano), ("Bluetooth", bt_on)]:
                 icon = "●" if ok else "○"
                 color = curses.color_pair(1) if ok else curses.color_pair(4)
                 stdscr.addstr(1, col, f"{icon} {name}", color)
@@ -1533,8 +1655,69 @@ def draw(stdscr, studio):
                 stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
             if h - 1 > 0:
-                help_text = " q:Quit  Q:Stop  r:Restart  d:Dragonfly  D:Drone-Off  </>:Drone-Voice  c:Clear  ↑↓:Select  Enter:Load "
+                help_text = " q:Quit  Q:Stop  r:Restart  d:Dragonfly  D:Drone-Off  </>:Drone-Voice  c:Clear  b:Bluetooth  ↑↓:Select  Enter:Load "
                 stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
+
+            # === Bluetooth overlay ===
+            if studio.bt_mode:
+                bw = min(50, w - 4)
+                bh = min(18, h - 4)
+                bx = (w - bw) // 2
+                by = (h - bh) // 2
+                # Draw box
+                for row in range(by, by + bh):
+                    stdscr.addstr(row, bx, " " * bw, curses.color_pair(6))
+                stdscr.addstr(by, bx, "┌" + "─ BLUETOOTH MIDI ".ljust(bw - 2, "─") + "┐", curses.color_pair(6) | curses.A_BOLD)
+                stdscr.addstr(by + bh - 1, bx, "└" + "─" * (bw - 2) + "┘", curses.color_pair(6))
+                for row in range(by + 1, by + bh - 1):
+                    stdscr.addstr(row, bx, "│", curses.color_pair(6))
+                    stdscr.addstr(row, bx + bw - 1, "│", curses.color_pair(6))
+                # Saved device
+                row = by + 1
+                with studio.lock:
+                    saved_mac = studio.bt_saved_mac
+                    saved_name = studio.bt_saved_name
+                    bt_conn = studio.bt_connected
+                    bt_stat = studio.bt_status
+                    bt_results = studio.bt_scan_results[:]
+                    bt_sel = studio.bt_selected
+                    bt_scanning = studio.bt_scanning
+                if saved_mac:
+                    stdscr.addstr(row, bx + 2, f"Gespeichert: {saved_name}", curses.color_pair(6))
+                    row += 1
+                    stdscr.addstr(row, bx + 2, f"  {saved_mac}", curses.color_pair(6))
+                    row += 1
+                    conn_str = "● Verbunden" if bt_conn else "○ Getrennt"
+                    conn_color = curses.color_pair(1) if bt_conn else curses.color_pair(4)
+                    stdscr.addstr(row, bx + 2, f"  {conn_str}", conn_color)
+                else:
+                    stdscr.addstr(row, bx + 2, "Kein Gerät gespeichert", curses.color_pair(6))
+                row += 2
+                # Status
+                if bt_stat:
+                    stdscr.addstr(row, bx + 2, bt_stat[:bw-4], curses.color_pair(3))
+                    row += 1
+                # Scan results
+                row += 1
+                stdscr.addstr(row, bx + 2, "─ Gefundene Geräte ─", curses.color_pair(6))
+                row += 1
+                if bt_scanning:
+                    stdscr.addstr(row, bx + 2, "Scanne...", curses.color_pair(3))
+                elif bt_results:
+                    for i, (mac, name) in enumerate(bt_results):
+                        if row >= by + bh - 3:
+                            break
+                        marker = "▸ " if i == bt_sel else "  "
+                        attr = curses.color_pair(6) | (curses.A_BOLD if i == bt_sel else 0)
+                        text = f"{marker}{name:<18s} {mac}"
+                        stdscr.addstr(row, bx + 2, text[:bw-4], attr)
+                        row += 1
+                else:
+                    stdscr.addstr(row, bx + 2, "(leer)", curses.color_pair(6))
+                # Help
+                help_row = by + bh - 2
+                bt_help = "s:Scan  Enter:Verbinden  d:Trennen  f:Vergessen  b/Esc:Zurück"
+                stdscr.addstr(help_row, bx + 2, bt_help[:bw-4], curses.color_pair(5))
 
             stdscr.refresh()
 
@@ -1546,6 +1729,37 @@ def draw(stdscr, studio):
         try:
             if key == -1:
                 continue
+
+            # Bluetooth menu input
+            if studio.bt_mode:
+                if key in (ord('b'), 27):  # b or Esc — exit BT menu
+                    studio.bt_mode = False
+                elif key == ord('s'):  # scan
+                    threading.Thread(target=studio.bt_scan, daemon=True).start()
+                elif key in (curses.KEY_UP, ord('k')):
+                    with studio.lock:
+                        if studio.bt_scan_results:
+                            studio.bt_selected = (studio.bt_selected - 1) % len(studio.bt_scan_results)
+                elif key in (curses.KEY_DOWN, ord('j')):
+                    with studio.lock:
+                        if studio.bt_scan_results:
+                            studio.bt_selected = (studio.bt_selected + 1) % len(studio.bt_scan_results)
+                elif key == 10:  # Enter — pair+connect
+                    with studio.lock:
+                        if studio.bt_scan_results:
+                            mac = studio.bt_scan_results[studio.bt_selected][0]
+                        elif studio.bt_saved_mac:
+                            mac = studio.bt_saved_mac
+                        else:
+                            mac = None
+                    if mac:
+                        threading.Thread(target=studio.bt_pair, args=(mac,), daemon=True).start()
+                elif key == ord('d'):  # disconnect
+                    threading.Thread(target=studio.bt_disconnect, daemon=True).start()
+                elif key == ord('f'):  # forget
+                    threading.Thread(target=studio.bt_forget, daemon=True).start()
+                continue
+
             elif key in (ord('q'), 27):  # q or Esc
                 studio.running = False
                 break
@@ -1576,6 +1790,8 @@ def draw(stdscr, studio):
             elif key == ord('c'):
                 with studio.lock:
                     studio.chord_history.clear()
+            elif key == ord('b'):
+                studio.bt_mode = True
             elif key == ord('r'):
                 threading.Thread(target=studio.restart_fluid, daemon=True).start()
         except Exception as e:
