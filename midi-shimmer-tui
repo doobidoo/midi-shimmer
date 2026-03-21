@@ -11,6 +11,8 @@ Keys:
   Q            - Quit and stop all
 """
 
+VERSION = "0.5.0"
+
 import curses
 import os
 import subprocess
@@ -98,11 +100,14 @@ def find_midi_keyboard_port():
         return audio_midi[0]
     return None, ""
 
-# nanoKONTROL2 CCs
-CC_PREV = 43    # ◄◄ rewind
-CC_NEXT = 44    # ►► forward
+# nanoKONTROL2 CCs — transport buttons
+CC_PREV = 43    # ◄◄ rewind — previous preset
+CC_NEXT = 44    # ►► forward — next preset
 CC_STOP = 42    # ■ stop — drone off
-CC_PLAY = 41    # ▶ play — drone toggle (not used yet, reserved)
+CC_PLAY = 41    # ▶ play — drone toggle
+# nanoKONTROL2 — knob/slider channel 7 for drone voice select
+CC_KNOB7 = 22   # knob 7 (CC 16-23 for knobs 1-8)
+CC_SLIDER7 = 6  # slider 7 (CC 0-7 for sliders 1-8)
 
 NOTE_NAMES_SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 NOTE_NAMES_FLAT  = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -532,11 +537,44 @@ class MidiStudio:
         self.voicing_info = ""
         self.peak_chord = ""  # best chord seen before all notes released
         self.peak_note_count = 0  # max simultaneous notes for current voicing
+        self._pending_chord = ""   # chord waiting to be committed to history
+        self._pending_since = 0.0  # time.time() when pending chord was set
+        self._chord_settle_s = 0.4 # seconds a chord must be stable before committing
         self.chord_analyzer = ChordAnalyzer()
         # Drone state
         self.drone_active = False
         self.drone_note = None       # MIDI note number currently droning
         self.drone_channel = 1       # Use MIDI channel 2 (0-indexed) for drone
+        # Drone voices: GM patches that sustain naturally (0-indexed)
+        self.drone_voices = [
+            (19, "Church Organ"),
+            (16, "Drawbar Organ"),
+            (17, "Perc. Organ"),
+            (18, "Rock Organ"),
+            (20, "Reed Organ"),
+            (21, "Accordion"),
+            (48, "String Ensemble 1"),
+            (49, "String Ensemble 2"),
+            (50, "Synth Strings 1"),
+            (51, "Synth Strings 2"),
+            (52, "Choir Aahs"),
+            (53, "Voice Oohs"),
+            (54, "Synth Voice"),
+            (56, "Trumpet"),
+            (57, "Trombone"),
+            (58, "Tuba"),
+            (60, "French Horn"),
+            (61, "Brass Section"),
+            (88, "Pad: New Age"),
+            (89, "Pad: Warm"),
+            (90, "Pad: Polysynth"),
+            (91, "Pad: Choir"),
+            (92, "Pad: Bowed"),
+            (93, "Pad: Metallic"),
+            (94, "Pad: Halo"),
+            (95, "Pad: Sweep"),
+        ]
+        self.drone_voice_idx = 0     # current drone voice selection
         self.midi_device_name = ""
 
     def load_presets(self):
@@ -667,27 +705,36 @@ class MidiStudio:
         self.voicing_info = ChordAnalyzer.voicing_info(sounding)
         num_notes = len(sounding)
 
+        now = time.time()
+
         if chord:
             self.current_chord = chord
             # Track the chord at peak voicing (most simultaneous notes)
             if num_notes >= self.peak_note_count and num_notes >= 3:
                 self.peak_chord = chord
                 self.peak_note_count = num_notes
-            # Add to history when chord name changes (live, not just on release)
-            if self.peak_chord and num_notes >= 3:
-                if not self.chord_history or self.chord_history[-1] != self.peak_chord:
-                    self.chord_history.append(self.peak_chord)
-                    if len(self.chord_history) > 12:
+            # Commit pending chord if it was stable long enough
+            if self._pending_chord and now - self._pending_since >= self._chord_settle_s:
+                if not self.chord_history or self.chord_history[-1] != self._pending_chord:
+                    self.chord_history.append(self._pending_chord)
+                    if len(self.chord_history) > 24:
                         self.chord_history.pop(0)
+                self._pending_chord = ""
+            # Update pending: reset timer when peak chord changes
+            if self.peak_chord and self.peak_chord != self._pending_chord:
+                self._pending_chord = self.peak_chord
+                self._pending_since = now
         else:
-            # All notes released — commit final peak chord if not yet added
-            if self.peak_chord:
-                if not self.chord_history or self.chord_history[-1] != self.peak_chord:
-                    self.chord_history.append(self.peak_chord)
-                    if len(self.chord_history) > 12:
+            # All notes released — commit pending chord immediately
+            commit = self._pending_chord or self.peak_chord
+            if commit:
+                if not self.chord_history or self.chord_history[-1] != commit:
+                    self.chord_history.append(commit)
+                    if len(self.chord_history) > 24:
                         self.chord_history.pop(0)
-                self.peak_chord = ""
-                self.peak_note_count = 0
+            self._pending_chord = ""
+            self.peak_chord = ""
+            self.peak_note_count = 0
             self.current_chord = ""
 
     def find_midi_port(self):
@@ -781,7 +828,8 @@ class MidiStudio:
             time.sleep(2)  # Retry delay
 
     def listen_nano(self):
-        """Listen for nanoKONTROL2 transport buttons."""
+        """Listen for nanoKONTROL2 transport buttons and drone controls."""
+        last_drone_note = None  # remember last drone note for toggle
         while self.running:
             try:
                 proc = subprocess.Popen(
@@ -794,11 +842,16 @@ class MidiStudio:
                     if not self.running:
                         proc.kill()
                         return
-                    if "Control change" not in line or "value 0" in line:
+                    if "Control change" not in line:
                         continue
                     try:
-                        cc = int(line.split("controller")[1].split(",")[0].strip())
+                        parts = line.split("controller")[1]
+                        cc = int(parts.split(",")[0].strip())
+                        val = int(parts.split("value")[1].strip())
                     except (IndexError, ValueError):
+                        continue
+                    # Transport buttons (trigger on press, value > 0)
+                    if val == 0 and cc in (CC_NEXT, CC_PREV, CC_STOP, CC_PLAY):
                         continue
                     if cc == CC_NEXT:
                         with self.lock:
@@ -810,6 +863,37 @@ class MidiStudio:
                         self.activate_preset()
                     elif cc == CC_STOP:
                         self.drone_off()
+                    elif cc == CC_PLAY:
+                        # Toggle drone: if active → off, if off → on with last note
+                        with self.lock:
+                            is_active = self.drone_active
+                        if is_active:
+                            self.drone_off()
+                        else:
+                            note = last_drone_note or 48  # default C3
+                            self.drone_on(note)
+                    elif cc in (CC_KNOB7, CC_SLIDER7):
+                        # Map 0-127 to drone voice index
+                        with self.lock:
+                            n_voices = len(self.drone_voices)
+                            idx = min(val * n_voices // 128, n_voices - 1)
+                            changed = idx != self.drone_voice_idx
+                            if changed:
+                                self.drone_voice_idx = idx
+                            is_active = self.drone_active and self.drone_note is not None
+                            note = self.drone_note
+                            prog = self.drone_voices[idx][0]
+                        if changed and is_active:
+                            ch = self.drone_channel
+                            self._send_raw_midi([
+                                (0xC0 | ch, prog),
+                                (0x80 | ch, note, 0),
+                                (0x90 | ch, note, 70),
+                            ])
+                    # Remember last drone note for toggle
+                    with self.lock:
+                        if self.drone_note is not None:
+                            last_drone_note = self.drone_note
                 proc.wait()
             except Exception:
                 pass
@@ -847,16 +931,24 @@ class MidiStudio:
                 capture_output=True, timeout=5,
             )
 
+    def _get_drone_program(self):
+        """Get GM program number of the selected drone voice."""
+        with self.lock:
+            return self.drone_voices[self.drone_voice_idx][0]
+
     def drone_on(self, note):
-        """Start a drone on the given MIDI note."""
+        """Start a drone on the given MIDI note using the selected drone voice."""
         self.drone_off()
         with self.lock:
             self.drone_note = note
             self.drone_active = True
         ch = self.drone_channel
-        # Set voice + start note
+        program = self._get_drone_program()
         self._send_raw_midi([
-            (0xC0 | ch, 19),           # Program Change: Church Organ (no decay)
+            (0xB0 | ch, 7, 100),       # Channel Volume restore
+            (0xB0 | ch, 91, 80),       # Reverb Send restore
+            (0xB0 | ch, 93, 40),       # Chorus Send restore
+            (0xC0 | ch, program),      # Program Change: selected drone voice
             (0xB0 | ch, 64, 127),      # Sustain Pedal ON
             (0x90 | ch, note, 70),     # Note On
         ])
@@ -866,20 +958,38 @@ class MidiStudio:
     def _drone_loop(self):
         """Re-trigger drone note periodically to prevent fade-out."""
         while True:
-            time.sleep(8)  # re-trigger before fade completes
+            time.sleep(6)  # re-trigger before fade completes
             with self.lock:
                 if not self.drone_active or self.drone_note is None:
                     return
                 note = self.drone_note
             ch = self.drone_channel
-            # Soft re-trigger: note off then note on again
+            program = self._get_drone_program()
+            # Re-trigger with current drone voice
             self._send_raw_midi([
+                (0xC0 | ch, program),      # Program Change (drone voice)
                 (0x80 | ch, note, 0),      # Note Off
                 (0x90 | ch, note, 70),     # Note On again
             ])
 
+    def drone_cycle_voice(self, direction=1):
+        """Cycle through drone voices. direction: +1 or -1."""
+        with self.lock:
+            self.drone_voice_idx = (self.drone_voice_idx + direction) % len(self.drone_voices)
+            prog, name = self.drone_voices[self.drone_voice_idx]
+            is_active = self.drone_active and self.drone_note is not None
+            note = self.drone_note
+        # Live-update if drone is playing
+        if is_active:
+            ch = self.drone_channel
+            self._send_raw_midi([
+                (0xC0 | ch, prog),
+                (0x80 | ch, note, 0),
+                (0x90 | ch, note, 70),
+            ])
+
     def drone_off(self):
-        """Stop the current drone."""
+        """Stop the current drone — kill reverb tail immediately."""
         with self.lock:
             note = self.drone_note
             if note is None:
@@ -887,11 +997,14 @@ class MidiStudio:
             self.drone_note = None
             self.drone_active = False
         ch = self.drone_channel
-        # Release sustain pedal + Note Off + All Notes Off
         self._send_raw_midi([
             (0xB0 | ch, 64, 0),        # Sustain Pedal OFF
             (0x80 | ch, note, 0),      # Note Off
-            (0xB0 | ch, 123, 0),       # All Notes Off on drone channel
+            (0xB0 | ch, 123, 0),       # All Notes Off
+            (0xB0 | ch, 120, 0),       # All Sound Off (immediate, no tail)
+            (0xB0 | ch, 91, 0),        # Reverb Send → 0
+            (0xB0 | ch, 93, 0),        # Chorus Send → 0
+            (0xB0 | ch, 7, 0),         # Channel Volume → 0
         ])
 
     def activate_preset(self):
@@ -1064,7 +1177,7 @@ def draw(stdscr, studio):
             # Row h-1:     Help bar
 
             # === Row 0: Header ===
-            title = " MIDI SHIMMER "
+            title = f" MIDI SHIMMER v{VERSION} "
             pad = (w - len(title)) // 2
             stdscr.addstr(0, 0, "─" * w, curses.color_pair(2))
             stdscr.addstr(0, max(0, pad), title, curses.color_pair(5) | curses.A_BOLD)
@@ -1087,9 +1200,13 @@ def draw(stdscr, studio):
             with studio.lock:
                 drone_on = studio.drone_active
                 drone_note = studio.drone_note
+                drone_voice_name = studio.drone_voices[studio.drone_voice_idx][1]
             if drone_on and drone_note is not None:
                 dn = NOTE_NAMES[drone_note % 12] + str(drone_note // 12 - 1)
-                stdscr.addstr(1, col, f"♩ DRONE:{dn}", curses.color_pair(3) | curses.A_BOLD)
+                stdscr.addstr(1, col, f"♩ DRONE:{dn} [{drone_voice_name}]", curses.color_pair(3) | curses.A_BOLD)
+            else:
+                # Show selected drone voice even when not playing
+                stdscr.addstr(1, col, f"♩ Drone: {drone_voice_name}", curses.color_pair(2))
 
             # === Row 2: Active preset ===
             stdscr.addstr(2, 2, status[:w-4], curses.color_pair(3))
@@ -1233,7 +1350,7 @@ def draw(stdscr, studio):
                 stdscr.addstr(BOX_BOT, 1, "└" + "─" * (box_w - 2) + "┘", border_color)
                 # Breadcrumb integrated into bottom border
                 if history:
-                    hist_str = " " + " → ".join(history[-10:]) + " "
+                    hist_str = " " + " → ".join(history) + " "
                     hist_str = hist_str[:box_w - 4]
                     stdscr.addstr(BOX_BOT, 3, hist_str, curses.color_pair(2))
 
@@ -1407,7 +1524,7 @@ def draw(stdscr, studio):
                 stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
             if h - 1 > 0:
-                help_text = " q:Quit  Q:Quit+Stop  r:Restart  d:Dragonfly  D:Drone-Off  ↑↓:Select  Enter:Load  Top-Oct:Drone "
+                help_text = " q:Quit  Q:Stop  r:Restart  d:Dragonfly  D:Drone-Off  </>:Drone-Voice  ↑↓:Select  Enter:Load  Top-Oct:Drone "
                 stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
 
             stdscr.refresh()
@@ -1437,6 +1554,10 @@ def draw(stdscr, studio):
                 studio.activate_preset()
             elif key == ord('D'):
                 studio.drone_off()
+            elif key in (ord('<'), ord(',')):
+                studio.drone_cycle_voice(-1)
+            elif key in (ord('>'), ord('.')):
+                studio.drone_cycle_voice(1)
             elif key == ord('d'):
                 subprocess.Popen(
                     ["pw-jack", "DragonflyHallReverb"],

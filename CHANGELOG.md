@@ -1,0 +1,52 @@
+# Changelog
+
+## v0.5.0 (2026-03-21)
+
+### New Features
+- **Piano keyboard visualization** — Realistic piano display below chord box showing held (green) and sustained (yellow) notes, with white/black key distinction using background colors
+- **Drone voice selector** — 26 sustaining GM voices (organs, strings, pads, brass, choir) selectable via `<`/`>` keys or nanoKONTROL2 knob/slider 7
+- **nanoKONTROL2 drone control** — Play button toggles drone on/off, Stop kills drone, knob 7 selects drone voice (MainStage-style workflow)
+- **Chord history breadcrumb** — Integrated into chord box bottom border, shows full progression history
+- **Version display** — Version number shown in TUI title bar
+
+### Improvements
+- **Smarter chord history** — Chords must be stable for 400ms before being added to breadcrumb; filters out intermediate build-up states (C5→Cm→Cm7→Cm9 now just shows Cm9)
+- **Longer history buffer** — Up to 24 chords stored, display fills available box width
+- **Clean drone cutoff** — All Sound Off + Reverb/Chorus/Volume reset on drone stop, eliminates lingering shimmer tail
+- **Adaptive keyboard height** — 2 upper rows with borders on tall terminals, 1 row without borders on compact (24-line) terminals
+
+## v0.4.0
+
+### Features
+- Dual-font ASCII chord display (dos_rebel root + ansi_shadow quality)
+- Voices/preset list with selection markers
+- Sustain pedal support (CC 64)
+- Drone zone (top octave C7-C8)
+- MuseScore soundfont support
+- Big ASCII art chord rendering with pyfiglet
+
+## v0.3.0
+
+### Features
+- Voicing analysis (fatness, density, doublings)
+- Upper-structure slash chord detection
+- Scale suggestions (Dorian, Mixolydian, Altered, etc.)
+- MIDI activity meter
+- Chord alternatives display
+
+## v0.2.0
+
+### Features
+- Real-time chord analysis (60+ chord types)
+- Static chord box with stable layout
+- nanoKONTROL2 preset switching
+- FluidSynth/Dragonfly status monitoring
+- JACK auto-reconnect
+
+## v0.1.0
+
+### Initial Release
+- FluidSynth + Dragonfly Hall Reverb setup
+- PipeWire-JACK routing
+- Terminal UI with curses
+- Preset management (6 presets)
