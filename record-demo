@@ -91,7 +91,7 @@ echo ""
 echo "● Generating combined video..."
 if command -v agg &>/dev/null && [ -f "$WAV" ]; then
     GIF="/tmp/shimmer_rec_$$.gif"
-    agg --cols 120 --rows 35 "$CAST" "$GIF" 2>/dev/null
+    agg --cols 120 --rows 35 --theme monokai --font-size 18 "$CAST" "$GIF" 2>/dev/null
     ffmpeg -y -i "$GIF" -i "$WAV" \
         -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" \
         -c:v libx264 -pix_fmt yuv420p \
