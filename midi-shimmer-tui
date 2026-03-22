@@ -617,6 +617,57 @@ class MidiStudio:
             (95, "Pad: Sweep"),
         ]
         self.drone_voice_idx = 0     # current drone voice selection
+        # Layer state: second voice played simultaneously
+        self.layer_active = False
+        self.layer_channel = 3       # MIDI channel 4
+        self.layer_voices = [
+            (48, "String Ensemble 1"),
+            (49, "String Ensemble 2"),
+            (50, "Synth Strings 1"),
+            (89, "Pad: Warm"),
+            (90, "Pad: Polysynth"),
+            (94, "Pad: Halo"),
+            (95, "Pad: Sweep"),
+            (88, "Pad: New Age"),
+            (52, "Choir Aahs"),
+            (4,  "Electric Piano 1"),
+            (5,  "Electric Piano 2"),
+            (0,  "Acoustic Grand"),
+            (6,  "Harpsichord"),
+            (11, "Vibraphone"),
+            (46, "Orchestral Harp"),
+            (73, "Flute"),
+            (68, "Oboe"),
+            (71, "Clarinet"),
+            (56, "Trumpet"),
+            (60, "French Horn"),
+        ]
+        self.layer_voice_idx = 0
+        # Split state: different voice below split point
+        self.split_active = False
+        self.split_channel = 4       # MIDI channel 5
+        self.split_point = 60        # C4 = Middle C
+        self.split_voices = [
+            (32, "Acoustic Bass"),
+            (33, "Electric Bass (finger)"),
+            (34, "Electric Bass (pick)"),
+            (35, "Fretless Bass"),
+            (36, "Slap Bass 1"),
+            (38, "Synth Bass 1"),
+            (43, "Cello"),
+            (42, "Cello"),
+            (19, "Church Organ"),
+            (16, "Drawbar Organ"),
+            (58, "Tuba"),
+            (57, "Trombone"),
+        ]
+        self.split_voice_idx = 0
+        # Arpeggiator state
+        self.arp_active = False
+        self.arp_pattern = 0         # 0=up, 1=down, 2=up-down, 3=random
+        self.arp_patterns = ["Up", "Down", "Up-Down", "Random"]
+        self.arp_bpm = 120
+        self.arp_octaves = 1         # 1-3 octaves
         self.midi_device_name = ""
         # Bluetooth state
         self.bt_mode = False         # BT menu overlay active
@@ -931,6 +982,7 @@ class MidiStudio:
                     line = line.strip()
                     if "Note on" in line:
                         drone_trigger = None
+                        extra_midi = None
                         with self.lock:
                             self.note_count += 1
                             try:
@@ -945,11 +997,30 @@ class MidiStudio:
                                 elif vel > 0:
                                     self.held_notes.add(note_num)
                                     self.sustained_notes.discard(note_num)
+                                    # Layer + Split: extra note-on
+                                    layer_ev = []
+                                    if self.layer_active:
+                                        layer_ev.append((0x90 | self.layer_channel, note_num, max(1, vel - 20)))
+                                    if self.split_active and note_num < self.split_point:
+                                        layer_ev.append((0x90 | self.split_channel, note_num, vel))
+                                    if layer_ev:
+                                        extra_midi = list(layer_ev)
                                 else:
                                     self._note_off(note_num)
+                                    # Layer + Split: extra note-off
+                                    layer_ev = []
+                                    if self.layer_active:
+                                        layer_ev.append((0x80 | self.layer_channel, note_num, 0))
+                                    if self.split_active and note_num < self.split_point:
+                                        layer_ev.append((0x80 | self.split_channel, note_num, 0))
+                                    if layer_ev:
+                                        extra_midi = list(layer_ev)
                                 self._update_chord()
                             except (IndexError, ValueError):
                                 self.last_note = "..."
+                        # Layer/Split MIDI outside lock to avoid deadlock
+                        if extra_midi:
+                            self._send_raw_midi(extra_midi)
                         # Drone trigger outside lock to avoid deadlock
                         if drone_trigger is not None:
                             self.drone_on(drone_trigger)
@@ -957,14 +1028,25 @@ class MidiStudio:
                             if len(self.midi_activity) > 20:
                                 self.midi_activity.pop(0)
                     elif "Note off" in line:
+                        extra_midi_off = None
                         with self.lock:
                             try:
                                 parts = line.split("note")[1].split(",")
                                 note_num = int(parts[0].strip())
                                 self._note_off(note_num)
                                 self._update_chord()
+                                # Layer + Split: note-off
+                                off_ev = []
+                                if self.layer_active:
+                                    off_ev.append((0x80 | self.layer_channel, note_num, 0))
+                                if self.split_active and note_num < self.split_point:
+                                    off_ev.append((0x80 | self.split_channel, note_num, 0))
+                                if off_ev:
+                                    extra_midi_off = list(off_ev)
                             except (IndexError, ValueError):
                                 pass
+                        if extra_midi_off:
+                            self._send_raw_midi(extra_midi_off)
                     elif "Control change" in line:
                         with self.lock:
                             try:
@@ -1150,6 +1232,128 @@ class MidiStudio:
                 (0x80 | ch, note, 0),
                 (0x90 | ch, note, 70),
             ])
+
+    def layer_toggle(self):
+        """Toggle layer on/off."""
+        with self.lock:
+            self.layer_active = not self.layer_active
+            active = self.layer_active
+        if active:
+            prog = self.layer_voices[self.layer_voice_idx][0]
+            ch = self.layer_channel
+            self._send_raw_midi([
+                (0xC0 | ch, prog),
+                (0xB0 | ch, 7, 80),       # volume slightly lower
+                (0xB0 | ch, 91, 100),      # reverb
+                (0xB0 | ch, 93, 50),       # chorus
+            ])
+        else:
+            ch = self.layer_channel
+            self._send_raw_midi([
+                (0xB0 | ch, 123, 0),       # all notes off
+                (0xB0 | ch, 120, 0),       # all sound off
+            ])
+
+    def layer_cycle_voice(self, direction=1):
+        """Cycle layer voice."""
+        with self.lock:
+            self.layer_voice_idx = (self.layer_voice_idx + direction) % len(self.layer_voices)
+            prog = self.layer_voices[self.layer_voice_idx][0]
+            active = self.layer_active
+        if active:
+            self._send_raw_midi([(0xC0 | self.layer_channel, prog)])
+
+    def split_toggle(self):
+        """Toggle keyboard split on/off."""
+        with self.lock:
+            self.split_active = not self.split_active
+            active = self.split_active
+        if active:
+            prog = self.split_voices[self.split_voice_idx][0]
+            ch = self.split_channel
+            self._send_raw_midi([
+                (0xC0 | ch, prog),
+                (0xB0 | ch, 7, 100),
+                (0xB0 | ch, 91, 80),
+            ])
+        else:
+            ch = self.split_channel
+            self._send_raw_midi([
+                (0xB0 | ch, 123, 0),
+                (0xB0 | ch, 120, 0),
+            ])
+
+    def split_cycle_voice(self, direction=1):
+        """Cycle split voice."""
+        with self.lock:
+            self.split_voice_idx = (self.split_voice_idx + direction) % len(self.split_voices)
+            prog = self.split_voices[self.split_voice_idx][0]
+            active = self.split_active
+        if active:
+            self._send_raw_midi([(0xC0 | self.split_channel, prog)])
+
+    def split_set_point(self, note):
+        """Set split point (MIDI note number)."""
+        with self.lock:
+            self.split_point = max(24, min(96, note))
+
+    def arp_toggle(self):
+        """Toggle arpeggiator on/off."""
+        with self.lock:
+            self.arp_active = not self.arp_active
+            if self.arp_active:
+                threading.Thread(target=self._arp_loop, daemon=True).start()
+
+    def arp_cycle_pattern(self):
+        """Cycle arp pattern."""
+        with self.lock:
+            self.arp_pattern = (self.arp_pattern + 1) % len(self.arp_patterns)
+
+    def arp_change_bpm(self, delta):
+        """Adjust arp BPM."""
+        with self.lock:
+            self.arp_bpm = max(40, min(300, self.arp_bpm + delta))
+
+    def _arp_loop(self):
+        """Arpeggiator thread: plays held notes in sequence."""
+        import random
+        last_note = None
+        direction_up = True
+        while True:
+            with self.lock:
+                if not self.arp_active:
+                    if last_note is not None:
+                        # silence last arped note
+                        pass
+                    return
+                notes = sorted(self.held_notes | self.sustained_notes)
+                bpm = self.arp_bpm
+                pattern = self.arp_pattern
+                octaves = self.arp_octaves
+            if not notes:
+                time.sleep(0.05)
+                continue
+            # Build note sequence with octave expansion
+            seq = list(notes)
+            for oct in range(1, octaves):
+                seq += [n + 12 * oct for n in notes]
+            if pattern == 1:      # down
+                seq = list(reversed(seq))
+            elif pattern == 2:    # up-down
+                seq = seq + list(reversed(seq[1:-1])) if len(seq) > 2 else seq
+            elif pattern == 3:    # random
+                random.shuffle(seq)
+            step_time = 60.0 / bpm
+            for n in seq:
+                with self.lock:
+                    if not self.arp_active:
+                        return
+                # Note on
+                self._send_raw_midi([(0x90, n, 80)])
+                time.sleep(step_time * 0.9)
+                # Note off
+                self._send_raw_midi([(0x80, n, 0)])
+                time.sleep(step_time * 0.1)
 
     def freeze_on(self):
         """Freeze the current chord: sustain all sounding notes for scale practice."""
@@ -1442,8 +1646,26 @@ def draw(stdscr, studio):
             else:
                 stdscr.addstr(1, col, f"♩ Drone: {drone_voice_name}", curses.color_pair(2))
 
-            # === Row 2: Active preset ===
+            # === Row 2: Active preset + Layer/Split/Arp indicators ===
             stdscr.addstr(2, 2, status[:w-4], curses.color_pair(3))
+            indicators = []
+            with studio.lock:
+                if studio.layer_active:
+                    lname = studio.layer_voices[studio.layer_voice_idx][1]
+                    indicators.append(f"Layer:{lname}")
+                if studio.split_active:
+                    sname = studio.split_voices[studio.split_voice_idx][1]
+                    sp = studio.split_point
+                    sp_name = NOTE_NAMES[sp % 12] + str(sp // 12 - 1)
+                    indicators.append(f"Split:{sname}@{sp_name}")
+                if studio.arp_active:
+                    apatt = studio.arp_patterns[studio.arp_pattern]
+                    indicators.append(f"Arp:{apatt} {studio.arp_bpm}bpm")
+            if indicators:
+                ind_str = "  ".join(indicators)
+                ind_col = max(len(status) + 4, 30)
+                if ind_col + len(ind_str) < w - 2:
+                    stdscr.addstr(2, ind_col, ind_str, curses.color_pair(7) | curses.A_BOLD)
 
             # === Row 3: MIDI activity ===
             with studio.lock:
@@ -1773,7 +1995,7 @@ def draw(stdscr, studio):
                 stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
             if h - 1 > 0:
-                help_text = " q:Quit  Q:Stop  f:Freeze  D:Drone-Off  </>:Drone-Voice  c:Clear  b:BT  d:Dragonfly  ↑↓:Select  Enter:Load "
+                help_text = " q:Quit f:Freeze l:Layer L:Voice s:Split S:Voice a:Arp A:Pattern +/-:BPM D:Drone </>:DroneV c:Clear b:BT "
                 stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
 
             # === Bluetooth overlay ===
@@ -1910,6 +2132,22 @@ def draw(stdscr, studio):
                     studio.freeze_off()
                 else:
                     studio.freeze_on()
+            elif key == ord('l'):
+                studio.layer_toggle()
+            elif key == ord('L'):
+                studio.layer_cycle_voice()
+            elif key == ord('s'):
+                studio.split_toggle()
+            elif key == ord('S'):
+                studio.split_cycle_voice()
+            elif key == ord('a'):
+                studio.arp_toggle()
+            elif key == ord('A'):
+                studio.arp_cycle_pattern()
+            elif key == ord('+'):
+                studio.arp_change_bpm(10)
+            elif key == ord('-'):
+                studio.arp_change_bpm(-10)
             elif key == ord('c'):
                 with studio.lock:
                     studio.chord_history.clear()

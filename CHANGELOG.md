@@ -12,6 +12,9 @@
 - **Clear history** — `c` key resets chord breadcrumb
 
 - **Chord Freeze** — `f` key freezes the current chord: sustains it on a separate channel while locking chord name, scales, and voicing display. Practice scales over a held chord, press `f` again to release
+- **Dual Layer** — `l` toggles a second voice playing simultaneously (Strings, Pads, Piano, etc.). `L` cycles through 20 layer voices. Separate MIDI channel with slightly reduced velocity
+- **Keyboard Split** — `s` toggles split mode: notes below split point (default C4) play a bass/organ voice. `S` cycles through 12 split voices. 12 bass/low-register voices
+- **Arpeggiator** — `a` toggles arpeggiator: plays held notes in sequence. `A` cycles patterns (Up/Down/Up-Down/Random). `+`/`-` adjusts BPM (40-300). Multi-octave expansion
 - **Extended scale suggestions** — Aebersold-style: Blues, Pentatonic (major/minor), Bebop (Dominant/Dorian/Major), Phrygian, Phrygian Dominant, Mixolydian b6, Lydian Augmented. Dynamic display shows all scales that fit the terminal
 - **Bluetooth MIDI** — `b` key opens BLE MIDI overlay: scan, pair, connect, disconnect, forget. Auto-reconnect with backoff. Status indicator in header bar
 - **`.gitignore`** — Excludes recordings and pycache from repo

@@ -120,6 +120,13 @@ S90ES → FluidSynth → Dragonfly → Scarlett
 | `>` or `.` | Next drone voice |
 | `D` | Drone off |
 | `f` | Toggle chord freeze (sustain chord for scale practice) |
+| `l` | Toggle dual layer (second voice) |
+| `L` | Cycle layer voice |
+| `s` | Toggle keyboard split |
+| `S` | Cycle split voice |
+| `a` | Toggle arpeggiator |
+| `A` | Cycle arp pattern (Up/Down/Up-Down/Random) |
+| `+` / `-` | Adjust arp BPM (+/- 10) |
 | `c` | Clear chord history breadcrumb |
 | `b` | Open Bluetooth MIDI menu |
 | `d` | Open Dragonfly Reverb GUI |
@@ -235,6 +242,31 @@ Scales are transposed to the chord root and displayed with full note spellings. 
 - Thin separators at E-F and B-C boundaries (like a real keyboard)
 - Range: C2-B5 (adaptive based on terminal width, 2-5 octaves)
 - Adaptive height: 2 key rows + borders on tall terminals, 1 row on compact
+
+### Dual Layer
+
+Press `l` to layer a second voice on top of the active preset:
+- Both voices play simultaneously on every key press
+- Layer voice is slightly softer (velocity -20) so it doesn't overpower
+- `L` cycles through 20 layer voices: Strings, Pads, Choir, Piano, Vibraphone, Winds, Brass
+- Status bar shows `Layer:String Ensemble 1` when active
+
+### Keyboard Split
+
+Press `s` to split the keyboard:
+- Notes **below the split point** (default: C4) play a bass/organ voice on a separate channel
+- Notes **above the split point** play the active preset as normal
+- `S` cycles through 12 split voices: Acoustic Bass, Electric Bass, Fretless, Synth Bass, Cello, Organ, Tuba, Trombone
+- Status bar shows `Split:Acoustic Bass@C4` when active
+
+### Arpeggiator
+
+Press `a` to arpeggiate held notes:
+- Plays the held chord notes in sequence at the current BPM
+- `A` cycles patterns: **Up**, **Down**, **Up-Down**, **Random**
+- `+`/`-` adjusts tempo in 10 BPM steps (range: 40-300 BPM)
+- Multi-octave expansion (configurable)
+- Status bar shows `Arp:Up 120bpm` when active
 
 ### Chord Freeze (Scale Practice Mode)
 
