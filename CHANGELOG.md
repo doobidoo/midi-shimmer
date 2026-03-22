@@ -11,6 +11,8 @@
 - **Demo recorder** — `record-demo` script captures terminal (asciinema) + audio (Scarlett output mix + S90 ES input) and combines into MP4
 - **Clear history** — `c` key resets chord breadcrumb
 
+- **Chord Freeze** — `f` key freezes the current chord: sustains it on a separate channel while locking chord name, scales, and voicing display. Practice scales over a held chord, press `f` again to release
+- **Extended scale suggestions** — Aebersold-style: Blues, Pentatonic (major/minor), Bebop (Dominant/Dorian/Major), Phrygian, Phrygian Dominant, Mixolydian b6, Lydian Augmented. Dynamic display shows all scales that fit the terminal
 - **Bluetooth MIDI** — `b` key opens BLE MIDI overlay: scan, pair, connect, disconnect, forget. Auto-reconnect with backoff. Status indicator in header bar
 - **`.gitignore`** — Excludes recordings and pycache from repo
 

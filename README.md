@@ -119,6 +119,7 @@ S90ES → FluidSynth → Dragonfly → Scarlett
 | `<` or `,` | Previous drone voice |
 | `>` or `.` | Next drone voice |
 | `D` | Drone off |
+| `f` | Toggle chord freeze (sustain chord for scale practice) |
 | `c` | Clear chord history breadcrumb |
 | `b` | Open Bluetooth MIDI menu |
 | `d` | Open Dragonfly Reverb GUI |
@@ -199,19 +200,22 @@ Recommends scales for improvisation based on the detected chord:
 
 | Chord Type | Scales |
 |------------|--------|
-| Major / maj7 | Ionian, Lydian |
-| Dominant 7 | Mixolydian, Lydian Dominant |
-| Minor 7 | Dorian, Aeolian |
-| m7b5 | Locrian, Locrian #2 |
+| Major / maj7 | Ionian, Lydian, Major Pentatonic, Bebop Major |
+| Dominant 7 | Mixolydian, Lydian Dominant, Bebop Dominant, Blues, Mixo b6 |
+| Minor 7 | Dorian, Aeolian, Bebop Dorian, Minor Pentatonic, Phrygian |
+| m7b5 | Locrian, Locrian #2, Blues |
 | dim7 | Whole-Half Diminished |
-| 7(b9) | Half-Whole Diminished, Altered |
-| 7(#9) / 7(b9,b13) | Altered |
+| 7(b9) | Half-Whole Diminished, Altered, Phrygian Dominant |
+| 7(#9) | Altered, Half-Whole Diminished, Blues |
+| 7(b9,b13) | Altered, Phrygian Dominant |
+| 7(#11) | Lydian Dominant, Whole Tone |
 | mMaj7 | Melodic Minor, Harmonic Minor |
-| aug / aug7 | Whole Tone |
+| aug / aug7 | Whole Tone, Lydian Augmented / Altered |
 | m6 | Dorian, Melodic Minor |
-| 7(#11) | Lydian Dominant |
+| sus4 | Mixolydian, Phrygian, Major Pentatonic |
+| 6, 6/9 | Ionian, Lydian, Major Pentatonic |
 
-Scales are transposed to the chord root and displayed with full note spellings.
+Scales are transposed to the chord root and displayed with full note spellings. The display dynamically shows as many scales as fit the terminal height.
 
 ### Chord History (Breadcrumb)
 
@@ -231,6 +235,18 @@ Scales are transposed to the chord root and displayed with full note spellings.
 - Thin separators at E-F and B-C boundaries (like a real keyboard)
 - Range: C2-B5 (adaptive based on terminal width, 2-5 octaves)
 - Adaptive height: 2 key rows + borders on tall terminals, 1 row on compact
+
+### Chord Freeze (Scale Practice Mode)
+
+Press `f` to freeze the current chord for practicing scales:
+
+1. Play a chord (≥ 3 notes, e.g. Dm7)
+2. Press `f` — the chord sustains on a separate MIDI channel
+3. Chord name, scale suggestions, and voicing info stay locked in the display
+4. Play scales over the frozen chord — the analysis won't change
+5. Press `f` again to release
+
+The freeze uses the active preset's sound at reduced velocity (softer backing) with periodic re-trigger to keep the chord alive. A **❄ FREEZE** indicator appears in the status bar.
 
 ### Drone
 
