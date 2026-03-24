@@ -109,11 +109,12 @@ CC_PLAY = 41    # ▶ play — drone toggle
 CC_KNOB7 = 22   # knob 7 (CC 16-23 for knobs 1-8)
 CC_SLIDER7 = 6  # slider 7 (CC 0-7 for sliders 1-8)
 # nanoKONTROL2 faders → PipeWire mixer (auto-discovered at startup)
-# (cc_number, wpctl_id, short_label)  — wpctl_id filled dynamically
+# (cc_number, short_label)  — wpctl_id filled dynamically
 MIXER_FADERS = [
     (0, "Scarlett Out"),    # Fader 1
-    (2, "Scarlett In"),     # Fader 3
-    (3, "Built-in Mic"),    # Fader 4
+    (1, "Scarlett In"),     # Fader 2
+    (2, "Built-in Mic"),    # Fader 3
+    # Fader 8 (CC 7) = FluidSynth master, forwarded separately
 ]
 
 NOTE_NAMES_SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -1147,6 +1148,26 @@ class MidiStudio:
             time.sleep(2)  # Retry delay
 
     @staticmethod
+    def _disconnect_nano_from_fluid():
+        """Disconnect nanoKONTROL2 from FluidSynth to prevent CC conflicts.
+        CCs like Mod Wheel (CC 1) would otherwise affect FluidSynth directly."""
+        try:
+            out = subprocess.check_output(["aconnect", "-l"], text=True, timeout=3)
+            nano_id = fluid_id = None
+            for line in out.splitlines():
+                if "nanoKONTROL2" in line and "client" in line:
+                    nano_id = line.split(":")[0].replace("client", "").strip()
+                elif "FLUID Synth" in line and "client" in line:
+                    fluid_id = line.split(":")[0].replace("client", "").strip()
+            if nano_id and fluid_id:
+                subprocess.run(
+                    ["aconnect", "-d", f"{nano_id}:0", f"{fluid_id}:0"],
+                    capture_output=True, timeout=3
+                )
+        except Exception:
+            pass
+
+    @staticmethod
     def _find_nano_port():
         """Find nanoKONTROL2 ALSA seq port dynamically."""
         try:
@@ -1161,6 +1182,7 @@ class MidiStudio:
 
     def listen_nano(self):
         """Listen for nanoKONTROL2 transport buttons and drone controls."""
+        self._disconnect_nano_from_fluid()  # prevent CC 1/7 conflicts
         last_drone_note = None  # remember last drone note for toggle
         while self.running:
             port = self._find_nano_port()
@@ -1246,9 +1268,10 @@ class MidiStudio:
                             except Exception:
                                 pass
                         elif cc == 7:
-                            # Fader 8 = FluidSynth master (goes to FS directly, just track for display)
+                            # Fader 8 = FluidSynth master volume (forward to FS, nanoKONTROL2 disconnected)
                             with self.lock:
                                 self.fluid_master_vol = val
+                            self._send_raw_midi([(0xB0, 7, val)])
                     # Remember last drone note for toggle
                     with self.lock:
                         if self.drone_note is not None:
