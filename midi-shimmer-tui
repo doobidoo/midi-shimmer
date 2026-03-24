@@ -779,6 +779,7 @@ class MidiStudio:
         self.bt_last_reconnect = 0.0
         self._bt_load_config()
         self._discover_mixer_nodes()
+        self._init_midi_out()
 
     # --- Bluetooth methods ---
 
@@ -1358,11 +1359,33 @@ class MidiStudio:
             pass
         return None
 
+    def _init_midi_out(self):
+        """Initialize rtmidi output port connected to FluidSynth."""
+        try:
+            import rtmidi
+            self._rtmidi_out = rtmidi.MidiOut(rtmidi.API_LINUX_ALSA)
+            # Find FluidSynth port
+            for i in range(self._rtmidi_out.get_port_count()):
+                name = self._rtmidi_out.get_port_name(i)
+                if "FLUID Synth" in name or "shimmer-fluid" in name:
+                    self._rtmidi_out.open_port(i)
+                    return
+            # Fallback: open virtual port
+            self._rtmidi_out.open_virtual_port("shimmer-tui")
+        except Exception:
+            self._rtmidi_out = None
+
     def _send_raw_midi(self, events):
-        """Send raw MIDI events to FluidSynth via aplaymidi.
+        """Send raw MIDI events to FluidSynth via rtmidi (low latency).
         events: list of (status_byte, data1, data2) tuples.
-        Uses a MIDI file with no note-off for sustained drone notes.
+        Falls back to aplaymidi if rtmidi unavailable.
         """
+        # Fast path: rtmidi direct
+        if hasattr(self, '_rtmidi_out') and self._rtmidi_out and self._rtmidi_out.is_port_open():
+            for ev in events:
+                self._rtmidi_out.send_message(list(ev))
+            return
+        # Slow fallback: MIDI file + aplaymidi
         import struct
         midi = bytearray()
         midi += b'MThd' + struct.pack('>I', 6) + struct.pack('>HHH', 0, 1, 480)
@@ -1371,12 +1394,13 @@ class MidiStudio:
             track += b'\x00' + bytes(ev)
         track += b'\x00\xFF\x2F\x00'
         midi += b'MTrk' + struct.pack('>I', len(track)) + track
-        with open("/tmp/shimmer_drone.mid", "wb") as f:
+        tmp = f"/tmp/shimmer_midi_{os.getpid()}.mid"
+        with open(tmp, "wb") as f:
             f.write(midi)
         port = self.get_fluid_port()
         if port:
             subprocess.run(
-                ["aplaymidi", "-p", f"{port}:0", "/tmp/shimmer_drone.mid"],
+                ["aplaymidi", "-p", f"{port}:0", tmp],
                 capture_output=True, timeout=5,
             )
 
