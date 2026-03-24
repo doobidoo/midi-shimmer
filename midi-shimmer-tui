@@ -768,6 +768,10 @@ class MidiStudio:
         self.fluid_master_vol = 100   # CC 7 tracking (0-127)
         self.midi_device_name = ""
         # Bluetooth state
+        # Voice browser overlay
+        self.voice_mode = False      # voice browser overlay active
+        self.voice_target = ""       # "layer", "split", or "drone"
+        self.voice_scroll = 0        # scroll offset in voice list
         self.bt_mode = False         # BT menu overlay active
         self.bt_scan_results = []    # [(mac, name), ...]
         self.bt_scanning = False
@@ -2246,8 +2250,73 @@ def draw(stdscr, studio):
                 stdscr.addstr(h - 2, 2, chain[:w-4], curses.color_pair(2))
 
             if h - 1 > 0:
-                help_text = " q:Quit f:Freeze l:Layer L:Voice s:Split S:Voice a:Arp A:Pattern +/-:BPM D:Drone </>:DroneV c:Clear b:BT "
+                help_text = " q:Quit f:Freeze l:Layer s:Split a:Arp +/-:BPM v:Voices L/S:Browse D:Drone </>:DroneV c:Clear b:BT "
                 stdscr.addstr(h - 1, 0, help_text[:w].ljust(w), curses.color_pair(5))
+
+            # === Voice browser overlay ===
+            if studio.voice_mode:
+                with studio.lock:
+                    vt = studio.voice_target
+                    vs = studio.voice_scroll
+                    if vt == "layer":
+                        voices = studio.layer_voices
+                        sel_idx = studio.layer_voice_idx
+                        active = studio.layer_active
+                        title = "LAYER VOICES"
+                    elif vt == "split":
+                        voices = studio.split_voices
+                        sel_idx = studio.split_voice_idx
+                        active = studio.split_active
+                        title = "SPLIT VOICES"
+                    else:
+                        voices = studio.drone_voices
+                        sel_idx = studio.drone_voice_idx
+                        active = studio.drone_active
+                        title = "DRONE VOICES"
+                bw = min(45, w - 4)
+                bh = min(h - 4, len(voices) + 4)
+                bx = (w - bw) // 2
+                by = max(1, (h - bh) // 2)
+                # Background
+                for row in range(by, by + bh):
+                    stdscr.addstr(row, bx, " " * bw, curses.color_pair(6))
+                stdscr.addstr(by, bx, "┌" + f"─ {title} ({len(voices)}) ".ljust(bw - 2, "─") + "┐", curses.color_pair(6) | curses.A_BOLD)
+                stdscr.addstr(by + bh - 1, bx, "└" + "─" * (bw - 2) + "┘", curses.color_pair(6))
+                for row in range(by + 1, by + bh - 1):
+                    stdscr.addstr(row, bx, "│", curses.color_pair(6))
+                    stdscr.addstr(row, bx + bw - 1, "│", curses.color_pair(6))
+                # Voice list
+                visible = bh - 4  # rows for voices
+                # Keep selection visible
+                if sel_idx < vs:
+                    vs = sel_idx
+                elif sel_idx >= vs + visible:
+                    vs = sel_idx - visible + 1
+                with studio.lock:
+                    studio.voice_scroll = vs
+                for i in range(visible):
+                    vi = vs + i
+                    if vi >= len(voices):
+                        break
+                    row = by + 1 + i
+                    prog, name = voices[vi]
+                    marker = " ▸ " if vi == sel_idx else "   "
+                    gm_num = f"GM#{prog+1:<4d}"
+                    text = f"{marker}{name:<24s} {gm_num}"
+                    if vi == sel_idx:
+                        attr = curses.color_pair(6) | curses.A_BOLD
+                        stdscr.addstr(row, bx + 1, " " * (bw - 2), curses.color_pair(6))
+                    else:
+                        attr = curses.color_pair(6)
+                    stdscr.addstr(row, bx + 1, text[:bw-3], attr)
+                # Status + help
+                status_row = by + bh - 3
+                on_str = "● ON" if active else "○ OFF"
+                on_color = curses.color_pair(1) if active else curses.color_pair(4)
+                stdscr.addstr(status_row, bx + 2, on_str, on_color)
+                help_row = by + bh - 2
+                vh_text = "↑↓:Select  Enter:Choose  Space:On/Off  Tab:Layer/Split/Drone  Esc:Close"
+                stdscr.addstr(help_row, bx + 2, vh_text[:bw-4], curses.color_pair(5))
 
             # === Bluetooth overlay ===
             if studio.bt_mode:
@@ -2321,6 +2390,60 @@ def draw(stdscr, studio):
             if key == -1:
                 continue
 
+            # Voice browser input
+            if studio.voice_mode:
+                if key == 27:  # Esc — close
+                    studio.voice_mode = False
+                elif key == 9:  # Tab — cycle target
+                    targets = ["layer", "split", "drone"]
+                    cur = targets.index(studio.voice_target) if studio.voice_target in targets else 0
+                    studio.voice_target = targets[(cur + 1) % 3]
+                    studio.voice_scroll = 0
+                elif key in (curses.KEY_UP, ord('k')):
+                    with studio.lock:
+                        if studio.voice_target == "layer":
+                            studio.layer_voice_idx = (studio.layer_voice_idx - 1) % len(studio.layer_voices)
+                        elif studio.voice_target == "split":
+                            studio.split_voice_idx = (studio.split_voice_idx - 1) % len(studio.split_voices)
+                        else:
+                            studio.drone_voice_idx = (studio.drone_voice_idx - 1) % len(studio.drone_voices)
+                elif key in (curses.KEY_DOWN, ord('j')):
+                    with studio.lock:
+                        if studio.voice_target == "layer":
+                            studio.layer_voice_idx = (studio.layer_voice_idx + 1) % len(studio.layer_voices)
+                        elif studio.voice_target == "split":
+                            studio.split_voice_idx = (studio.split_voice_idx + 1) % len(studio.split_voices)
+                        else:
+                            studio.drone_voice_idx = (studio.drone_voice_idx + 1) % len(studio.drone_voices)
+                elif key == 10:  # Enter — select + send program change
+                    if studio.voice_target == "layer":
+                        studio.layer_cycle_voice(0)  # sends program change for current idx
+                    elif studio.voice_target == "split":
+                        studio.split_cycle_voice(0)
+                    else:
+                        # Update drone voice
+                        with studio.lock:
+                            is_active = studio.drone_active and studio.drone_note is not None
+                            note = studio.drone_note
+                            prog = studio.drone_voices[studio.drone_voice_idx][0]
+                        if is_active:
+                            ch = studio.drone_channel
+                            studio._send_raw_midi([
+                                (0xC0 | ch, prog),
+                                (0x80 | ch, note, 0),
+                                (0x90 | ch, note, 70),
+                            ])
+                elif key == 32:  # Space — toggle on/off
+                    if studio.voice_target == "layer":
+                        studio.layer_toggle()
+                    elif studio.voice_target == "split":
+                        studio.split_toggle()
+                    else:
+                        if studio.drone_active:
+                            studio.drone_off()
+                        # else: need a note, can't toggle on without a note
+                continue
+
             # Bluetooth menu input
             if studio.bt_mode:
                 if key in (ord('b'), 27):  # b or Esc — exit BT menu
@@ -2386,11 +2509,20 @@ def draw(stdscr, studio):
             elif key == ord('l'):
                 studio.layer_toggle()
             elif key == ord('L'):
-                studio.layer_cycle_voice()
+                studio.voice_mode = True
+                studio.voice_target = "layer"
+                studio.voice_scroll = 0
             elif key == ord('s'):
                 studio.split_toggle()
             elif key == ord('S'):
-                studio.split_cycle_voice()
+                studio.voice_mode = True
+                studio.voice_target = "split"
+                studio.voice_scroll = 0
+            elif key == ord('v'):
+                studio.voice_mode = True
+                if not studio.voice_target:
+                    studio.voice_target = "layer"
+                studio.voice_scroll = 0
             elif key == ord('a'):
                 studio.arp_toggle()
             elif key == ord('A'):
