@@ -17,6 +17,7 @@
 - **Arpeggiator** — `a` toggles arpeggiator: plays held notes in sequence. `A` cycles patterns (Up/Down/Up-Down/Random). `+`/`-` adjusts BPM (40-300). Multi-octave expansion
 - **Extended scale suggestions** — Aebersold-style: Blues, Pentatonic (major/minor), Bebop (Dominant/Dorian/Major), Phrygian, Phrygian Dominant, Mixolydian b6, Lydian Augmented. Dynamic display shows all scales that fit the terminal
 - **Bluetooth MIDI** — `b` key opens BLE MIDI overlay: scan, pair, connect, disconnect, forget. Auto-reconnect with backoff. Status indicator in header bar
+- **Audio Mixer** — Visual mixer bar at bottom of TUI showing PipeWire volumes (Scarlett Out, Scarlett In, Built-in Mic, FluidSynth). nanoKONTROL2 faders 1/3/4 control volumes via wpctl. Auto-discovers PipeWire node IDs at startup. Polls every 2s
 - **`.gitignore`** — Excludes recordings and pycache from repo
 
 ### Improvements

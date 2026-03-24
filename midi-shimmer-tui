@@ -108,6 +108,13 @@ CC_PLAY = 41    # ▶ play — drone toggle
 # nanoKONTROL2 — knob/slider channel 7 for drone voice select
 CC_KNOB7 = 22   # knob 7 (CC 16-23 for knobs 1-8)
 CC_SLIDER7 = 6  # slider 7 (CC 0-7 for sliders 1-8)
+# nanoKONTROL2 faders → PipeWire mixer (auto-discovered at startup)
+# (cc_number, wpctl_id, short_label)  — wpctl_id filled dynamically
+MIXER_FADERS = [
+    (0, "Scarlett Out"),    # Fader 1
+    (2, "Scarlett In"),     # Fader 3
+    (3, "Built-in Mic"),    # Fader 4
+]
 
 NOTE_NAMES_SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 NOTE_NAMES_FLAT  = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -668,6 +675,9 @@ class MidiStudio:
         self.arp_patterns = ["Up", "Down", "Up-Down", "Random"]
         self.arp_bpm = 120
         self.arp_octaves = 1         # 1-3 octaves
+        # Audio mixer state: [(cc, wpctl_id, label, volume)]
+        self.mixer_channels = []      # populated by _discover_mixer_nodes()
+        self.fluid_master_vol = 100   # CC 7 tracking (0-127)
         self.midi_device_name = ""
         # Bluetooth state
         self.bt_mode = False         # BT menu overlay active
@@ -680,8 +690,70 @@ class MidiStudio:
         self.bt_connected = False
         self.bt_last_reconnect = 0.0
         self._bt_load_config()
+        self._discover_mixer_nodes()
 
     # --- Bluetooth methods ---
+
+    def _discover_mixer_nodes(self):
+        """Auto-discover PipeWire node IDs for mixer channels via wpctl status."""
+        name_to_id = {}
+        try:
+            out = subprocess.check_output(["wpctl", "status"], text=True, timeout=5)
+            for line in out.splitlines():
+                # Parse lines like: " │  * 145. Scarlett 2i4 Analog Surround 4.0    [vol: 0.75]"
+                # Strip box-drawing chars, pipes, tree chars, asterisks
+                clean = line
+                for ch in "│├└─┤┌┐ *":
+                    clean = clean.replace(ch, " ")
+                clean = clean.strip()
+                if not clean or not clean[0].isdigit():
+                    continue
+                dot = clean.find(".")
+                if dot < 0:
+                    continue
+                try:
+                    nid = int(clean[:dot].strip())
+                except ValueError:
+                    continue
+                rest = clean[dot+1:].split("[")[0].strip()
+                name_to_id[rest] = nid
+        except Exception:
+            return
+        # Map fader labels to discovered nodes
+        label_patterns = {
+            "Scarlett Out": "Scarlett 2i4 Analog Surround",
+            "Scarlett In": "Scarlett 2i4 Analog Stereo",
+            "Built-in Mic": "Built-in Audio Analog Stereo",
+        }
+        channels = []
+        for cc, label in MIXER_FADERS:
+            pattern = label_patterns.get(label, "")
+            matches = [(name, nid) for name, nid in name_to_id.items() if pattern and pattern in name]
+            if matches:
+                # For inputs (Mic/In), pick highest ID (sources > sinks in PipeWire)
+                if "Mic" in label or "In" in label:
+                    matches.sort(key=lambda x: x[1], reverse=True)
+                else:
+                    matches.sort(key=lambda x: x[1], reverse=True)  # prefer highest (active)
+                channels.append({"cc": cc, "id": matches[0][1], "label": label, "vol": 0.0})
+        with self.lock:
+            self.mixer_channels = channels
+
+    def _poll_mixer_volumes(self):
+        """Read current PipeWire volumes via wpctl."""
+        with self.lock:
+            channels = list(self.mixer_channels)
+        for ch in channels:
+            try:
+                out = subprocess.check_output(
+                    ["wpctl", "get-volume", str(ch["id"])],
+                    text=True, timeout=2
+                ).strip()
+                vol = float(out.split()[1])
+                with self.lock:
+                    ch["vol"] = vol
+            except Exception:
+                pass
 
     def _bt_load_config(self):
         """Load saved BLE MIDI device from config."""
@@ -849,6 +921,8 @@ class MidiStudio:
                 self._ensure_jack_routing()
                 # BLE MIDI connection check (every other cycle)
                 self.bt_check_connection()
+                # Poll audio mixer volumes
+                self._poll_mixer_volumes()
             except Exception:
                 pass
             time.sleep(2)
@@ -1135,6 +1209,29 @@ class MidiStudio:
                                 (0x80 | ch, note, 0),
                                 (0x90 | ch, note, 70),
                             ])
+                    # Mixer fader → wpctl volume
+                    else:
+                        with self.lock:
+                            mixer_match = None
+                            for mch in self.mixer_channels:
+                                if mch["cc"] == cc:
+                                    mixer_match = mch
+                                    break
+                        if mixer_match:
+                            vol = val / 127.0
+                            with self.lock:
+                                mixer_match["vol"] = vol
+                            try:
+                                subprocess.run(
+                                    ["wpctl", "set-volume", str(mixer_match["id"]), f"{vol:.2f}"],
+                                    capture_output=True, timeout=2
+                                )
+                            except Exception:
+                                pass
+                        elif cc == 7:
+                            # Fader 8 = FluidSynth master (goes to FS directly, just track for display)
+                            with self.lock:
+                                self.fluid_master_vol = val
                     # Remember last drone note for toggle
                     with self.lock:
                         if self.drone_note is not None:
@@ -1986,7 +2083,30 @@ def draw(stdscr, studio):
                         stdscr.addstr(pr, 2, " " * min(len(line) + 2, w - 4), curses.color_pair(6))
                     stdscr.addstr(pr, 2, line[:w-4], attr)
 
-            # === Help bar (bottom 2 lines) ===
+            # === Mixer bar + Signal chain (bottom 3 lines) ===
+            if h - 3 > 0:
+                mix_col = 2
+                with studio.lock:
+                    mixer_chs = [(m["label"], m["vol"]) for m in studio.mixer_channels]
+                    fluid_vol = studio.fluid_master_vol
+                bar_w = 6
+                for label, vol in mixer_chs:
+                    pct = int(vol * 100)
+                    filled = int(vol * bar_w)
+                    bar = "█" * filled + "░" * (bar_w - filled)
+                    text = f"{label[:10]:10s}{bar} {pct:3d}%"
+                    color = curses.color_pair(1) if vol > 0.01 else curses.color_pair(2)
+                    if mix_col + len(text) < w - 2:
+                        stdscr.addstr(h - 3, mix_col, text, color)
+                    mix_col += len(text) + 2
+                # FluidSynth master (CC 7)
+                fs_pct = int(fluid_vol / 127 * 100)
+                fs_filled = int(fluid_vol / 127 * bar_w)
+                fs_bar = "█" * fs_filled + "░" * (bar_w - fs_filled)
+                fs_text = f"{'FluidSynth':10s}{fs_bar} {fs_pct:3d}%"
+                if mix_col + len(fs_text) < w - 2:
+                    stdscr.addstr(h - 3, mix_col, fs_text, curses.color_pair(1))
+
             if h - 2 > 0:
                 dev = getattr(studio, 'midi_device_name', 'MIDI') or 'MIDI'
                 if len(dev) > 16:

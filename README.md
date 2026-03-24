@@ -349,6 +349,9 @@ The KORG nanoKONTROL2 is automatically detected and used for hardware control.
 |---------|-----|----------|
 | Fader 2 | CC 1 | Modulation wheel |
 | Fader 8 | CC 7 | Master volume |
+| Fader 1 | CC 0 | Scarlett Output volume (main mix) |
+| Fader 3 | CC 2 | Scarlett Input volume (S90 ES / mic) |
+| Fader 4 | CC 3 | Built-in Mic volume |
 | Knob 7 | CC 22 | Drone voice select (0-127 → 26 voices) |
 | Slider 7 | CC 6 | Drone voice select (alternative) |
 | ◄◄ (Rewind) | CC 43 | Previous preset |
