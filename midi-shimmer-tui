@@ -623,32 +623,103 @@ class MidiStudio:
             (93, "Pad: Metallic"),
             (94, "Pad: Halo"),
             (95, "Pad: Sweep"),
+            # Synth textures
+            (97,  "Soundtrack"),
+            (99,  "Atmosphere"),
+            (100, "Brightness"),
+            (101, "Goblins"),
+            (96,  "Ice Rain"),
+            (98,  "Crystal"),
+            # Exotic sustained
+            (109, "Bagpipe"),
+            (22,  "Harmonica"),
+            (23,  "Tango Accordion"),
+            (80,  "Square Lead"),
+            (81,  "Sawtooth Lead"),
         ]
         self.drone_voice_idx = 0     # current drone voice selection
         # Layer state: second voice played simultaneously
         self.layer_active = False
         self.layer_channel = 3       # MIDI channel 4
         self.layer_voices = [
+            # Strings & Ensemble
             (48, "String Ensemble 1"),
             (49, "String Ensemble 2"),
             (50, "Synth Strings 1"),
+            (44, "Tremolo Strings"),
+            (45, "Pizzicato Strings"),
+            # Pads & Synth
             (89, "Pad: Warm"),
             (90, "Pad: Polysynth"),
             (94, "Pad: Halo"),
             (95, "Pad: Sweep"),
             (88, "Pad: New Age"),
+            (91, "Pad: Choir"),
+            (93, "Pad: Metallic"),
+            (92, "Pad: Bowed"),
+            (100, "Brightness"),
+            (101, "Goblins"),
+            (97,  "Soundtrack"),
+            (98,  "Crystal"),
+            (99,  "Atmosphere"),
+            (96,  "Ice Rain"),
+            # Voices & Choir
             (52, "Choir Aahs"),
+            (53, "Voice Oohs"),
+            (54, "Synth Voice"),
+            # Keys & Mallet
             (4,  "Electric Piano 1"),
             (5,  "Electric Piano 2"),
             (0,  "Acoustic Grand"),
+            (2,  "Electric Grand"),
+            (3,  "Honky-Tonk"),
+            (7,  "Clavinet"),
             (6,  "Harpsichord"),
+            (8,  "Celesta"),
+            (9,  "Glockenspiel"),
+            (10, "Music Box"),
             (11, "Vibraphone"),
+            (12, "Marimba"),
+            (13, "Xylophone"),
+            (14, "Tubular Bells"),
+            (15, "Dulcimer"),
             (46, "Orchestral Harp"),
+            (108, "Kalimba"),
+            # Winds
             (73, "Flute"),
+            (75, "Pan Flute"),
+            (77, "Shakuhachi"),
+            (79, "Ocarina"),
             (68, "Oboe"),
+            (69, "English Horn"),
             (71, "Clarinet"),
+            (72, "Piccolo"),
+            # Brass
             (56, "Trumpet"),
+            (57, "Trombone"),
             (60, "French Horn"),
+            (61, "Brass Section"),
+            # Guitar & Plucked
+            (24, "Nylon Guitar"),
+            (25, "Steel Guitar"),
+            (26, "Jazz Guitar"),
+            (104, "Sitar"),
+            (105, "Banjo"),
+            (107, "Koto"),
+            # Organ
+            (16, "Drawbar Organ"),
+            (19, "Church Organ"),
+            (20, "Reed Organ"),
+            (21, "Accordion"),
+            (22, "Harmonica"),
+            (23, "Tango Accordion"),
+            # Synth Lead
+            (80, "Square Lead"),
+            (81, "Sawtooth Lead"),
+            (82, "Calliope Lead"),
+            (83, "Chiff Lead"),
+            (84, "Charang Lead"),
+            (87, "Bass+Lead"),
         ]
         self.layer_voice_idx = 0
         # Split state: different voice below split point
@@ -656,18 +727,34 @@ class MidiStudio:
         self.split_channel = 4       # MIDI channel 5
         self.split_point = 60        # C4 = Middle C
         self.split_voices = [
+            # Bass
             (32, "Acoustic Bass"),
             (33, "Electric Bass (finger)"),
             (34, "Electric Bass (pick)"),
             (35, "Fretless Bass"),
             (36, "Slap Bass 1"),
+            (37, "Slap Bass 2"),
             (38, "Synth Bass 1"),
-            (43, "Cello"),
+            (39, "Synth Bass 2"),
+            # Strings low
             (42, "Cello"),
-            (19, "Church Organ"),
+            (43, "Contrabass"),
+            (70, "Bassoon"),
+            # Organ (left hand)
             (16, "Drawbar Organ"),
-            (58, "Tuba"),
+            (17, "Perc. Organ"),
+            (19, "Church Organ"),
+            (20, "Reed Organ"),
+            # Brass low
             (57, "Trombone"),
+            (58, "Tuba"),
+            (60, "French Horn"),
+            # Keys low
+            (0,  "Acoustic Grand"),
+            (4,  "Electric Piano 1"),
+            # Pads (left hand backing)
+            (89, "Pad: Warm"),
+            (48, "String Ensemble 1"),
         ]
         self.split_voice_idx = 0
         # Arpeggiator state
