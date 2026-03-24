@@ -22,7 +22,7 @@ import signal
 import sys
 
 PRESET_DIR = os.path.expanduser("~/.config/midi-studio/presets")
-NANO_PORT = "24:0"
+NANO_PORT = None  # auto-detected at runtime
 
 # System/internal/control ALSA clients to always skip when looking for a keyboard
 # nanoKONTROL2 is handled separately as preset switcher
@@ -1146,13 +1146,30 @@ class MidiStudio:
                 pass
             time.sleep(2)  # Retry delay
 
+    @staticmethod
+    def _find_nano_port():
+        """Find nanoKONTROL2 ALSA seq port dynamically."""
+        try:
+            out = subprocess.check_output(["aconnect", "-l"], text=True, timeout=3)
+            for line in out.splitlines():
+                if "nanoKONTROL2" in line and "client" in line:
+                    cid = line.split(":")[0].replace("client", "").strip()
+                    return f"{cid}:0"
+        except Exception:
+            pass
+        return None
+
     def listen_nano(self):
         """Listen for nanoKONTROL2 transport buttons and drone controls."""
         last_drone_note = None  # remember last drone note for toggle
         while self.running:
+            port = self._find_nano_port()
+            if not port:
+                time.sleep(5)
+                continue
             try:
                 proc = subprocess.Popen(
-                    ["aseqdump", "-p", NANO_PORT],
+                    ["aseqdump", "-p", port],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
