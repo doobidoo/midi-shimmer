@@ -1941,14 +1941,14 @@ def draw(stdscr, studio):
             _BLK_OFFS = [(1,2),(3,5),(6,11),(8,14),(10,17)]
             _WK_SEMS = [(0,'C'),(2,'D'),(4,'E'),(5,'F'),(7,'G'),(9,'A'),(11,'B')]
 
-            num_octaves = min(5, (box_w - 4) // KBD_OCT_W)
+            num_octaves = min(7, (box_w - 4) // KBD_OCT_W)
             KBD_TOP = BOX_BOT + 1
             # Adaptive height: 2 upper rows + border on large terminals
             avail = h - 3 - KBD_TOP
             if num_octaves >= 2 and avail >= 4:
                 n_upper = 2 if avail >= 8 else 1
                 has_border = avail >= 6
-                start_oct = max(2, 5 - (num_octaves + 1) // 2)
+                start_oct = max(2, 8 - num_octaves)  # end at B6, start as low as C1
                 inner_w = num_octaves * KBD_OCT_W
                 kbd_total_w = inner_w + 1
                 kbd_x = 1 + max(0, (box_w - kbd_total_w) // 2)
