@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.1 (2026-03-30)
+
+### Improvements
+- **Sustain pedal triggers chord breadcrumb** — Pressing or releasing the sustain pedal now commits the current chord to the breadcrumb history, treating pedal changes as chord boundaries. Consecutive duplicate suppression still applies
+
 ## v0.5.0 (2026-03-21)
 
 ### New Features

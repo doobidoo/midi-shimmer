@@ -11,7 +11,7 @@ Keys:
   Q            - Quit and stop all
 """
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 
 import curses
 import os
@@ -1222,6 +1222,16 @@ class MidiStudio:
                                 cc_val = int(cc_parts[1].split("value")[1].strip()) if "value" in cc_parts[1] else 0
                                 # CC 64 = Sustain Pedal
                                 if cc_num == 64:
+                                    # Pedal change = chord boundary → commit to breadcrumb
+                                    bc = self._pending_chord or self.peak_chord
+                                    if bc:
+                                        if not self.chord_history or self.chord_history[-1] != bc:
+                                            self.chord_history.append(bc)
+                                            if len(self.chord_history) > 24:
+                                                self.chord_history.pop(0)
+                                        self._pending_chord = ""
+                                        self.peak_chord = ""
+                                        self.peak_note_count = 0
                                     if cc_val >= 64:
                                         self.sustain_on = True
                                     else:

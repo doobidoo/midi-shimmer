@@ -87,7 +87,7 @@ A curses-based terminal interface providing live monitoring, preset management, 
 ### Layout
 
 ```
-──────────── MIDI SHIMMER v0.5.0 ────────────
+──────────── MIDI SHIMMER v0.5.1 ────────────
 ● FluidSynth  ● Dragonfly  ○ nanoKONTROL2  ♩ Drone: Church Organ
 Preset: Warm Shimmer
 MIDI ▅▅▅▅  B4 vel:92  #347
@@ -229,6 +229,7 @@ Scales are transposed to the chord root and displayed with full note spellings. 
 - Integrated into the chord box bottom border: `└── Dm7 → G7 → Cmaj7 ──┘`
 - A chord is committed after **400ms of stability** — filters out intermediate build-up states (C5→Cm→Cm7→Cm9 → only Cm9 appears)
 - Also commits on note release for the final voicing
+- **Sustain pedal changes** (press or release) act as chord boundaries — the current chord is committed immediately
 - Up to 24 chords stored, display shows the most recent that fit the box width
 - Uses the voicing with the most simultaneous notes (≥ 3)
 - Consecutive duplicate chords are suppressed
