@@ -1,0 +1,307 @@
+#!/usr/bin/env bash
+#
+# midi-bt-connect - BLE MIDI device manager for midi-shimmer
+#
+# Usage:
+#   midi-bt-connect scan              # Scan for BLE MIDI devices
+#   midi-bt-connect pair MAC          # Pair + trust + connect, save to config
+#   midi-bt-connect connect [MAC]     # Connect (saved or specified device)
+#   midi-bt-connect auto              # Auto-connect saved device (silent)
+#   midi-bt-connect disconnect        # Disconnect current BLE MIDI device
+#   midi-bt-connect status            # Show connection status
+#   midi-bt-connect forget            # Remove saved device
+#
+
+set -euo pipefail
+
+BT_CONFIG="$HOME/.config/midi-studio/bluetooth.conf"
+BLE_MIDI_UUID="03B80E5A-EDE8-4B33-A751-6CE34EC4C700"
+SCAN_TIMEOUT=8
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+log()  { echo -e "${GREEN}[bt-midi]${NC} $*"; }
+warn() { echo -e "${YELLOW}[bt-midi]${NC} $*"; }
+err()  { echo -e "${RED}[bt-midi]${NC} $*" >&2; }
+
+# --- Config management ---
+
+load_config() {
+    BT_DEVICE_MAC=""
+    BT_DEVICE_NAME=""
+    BT_AUTO_CONNECT="yes"
+    if [[ -f "$BT_CONFIG" ]]; then
+        # shellcheck source=/dev/null
+        source "$BT_CONFIG"
+    fi
+}
+
+save_config() {
+    local mac="$1" name="$2"
+    mkdir -p "$(dirname "$BT_CONFIG")"
+    cat > "$BT_CONFIG" <<EOF
+BT_DEVICE_MAC="$mac"
+BT_DEVICE_NAME="$name"
+BT_AUTO_CONNECT="yes"
+EOF
+}
+
+# --- bluetoothctl helpers ---
+
+bt_power_on() {
+    bluetoothctl power on >/dev/null 2>&1 || true
+    sleep 0.5
+}
+
+bt_is_connected() {
+    local mac="$1"
+    bluetoothctl info "$mac" 2>/dev/null | grep -q "Connected: yes"
+}
+
+bt_device_name() {
+    local mac="$1"
+    bluetoothctl info "$mac" 2>/dev/null | grep "Name:" | sed 's/.*Name: //'
+}
+
+bt_has_midi_uuid() {
+    local mac="$1"
+    bluetoothctl info "$mac" 2>/dev/null | grep -qi "03B80E5A\|midi"
+}
+
+wait_for_alsa() {
+    # Wait up to 8 seconds for the BLE MIDI device to appear as ALSA sequencer client
+    local max_wait=8
+    local waited=0
+    while [[ $waited -lt $max_wait ]]; do
+        if aconnect -l 2>/dev/null | grep -qi "bluetooth\|bt01\|ble\|midi bt"; then
+            return 0
+        fi
+        # Also check: any new non-system client above ID 14 that wasn't there before
+        sleep 1
+        ((waited++))
+    done
+    # Final check — BLE MIDI devices sometimes appear with their actual name
+    aconnect -l 2>/dev/null | grep -v -E "Midi Through|Timer|shimmer-fluid|FLUID Synth|aseqdump|PipeWire|nanoKONTROL" | grep -q "client [1-9][5-9]\|client [2-9][0-9]\|client [1-9][0-9][0-9]"
+}
+
+# --- Commands ---
+
+cmd_scan() {
+    log "Scanne nach BLE-MIDI-Geräten (${SCAN_TIMEOUT}s)..."
+    bt_power_on
+
+    # Start scan in background
+    bluetoothctl --timeout "$SCAN_TIMEOUT" scan on >/dev/null 2>&1 &
+    local scan_pid=$!
+
+    # Wait for scan to complete
+    sleep "$SCAN_TIMEOUT"
+    wait "$scan_pid" 2>/dev/null || true
+
+    # Check discovered devices for BLE MIDI UUID
+    local found=0
+    while read -r _ mac name; do
+        [[ -z "$mac" ]] && continue
+        if bt_has_midi_uuid "$mac"; then
+            echo "$mac $name"
+            ((found++))
+        fi
+    done < <(bluetoothctl devices 2>/dev/null)
+
+    if [[ $found -eq 0 ]]; then
+        # Fallback: show devices with MIDI-related names (incl. short names like "MD")
+        while read -r _ mac name; do
+            [[ -z "$mac" ]] && continue
+            if echo "$name" | grep -qiE "midi|bt01|md-bt|yamaha|^MD$"; then
+                echo "$mac $name"
+                ((found++))
+            fi
+        done < <(bluetoothctl devices 2>/dev/null)
+    fi
+
+    if [[ $found -eq 0 ]]; then
+        # Last resort: show ALL discovered BLE devices (let user pick)
+        log "Zeige alle Bluetooth-Geräte:"
+        while read -r _ mac name; do
+            [[ -z "$mac" ]] && continue
+            echo "$mac $name"
+            ((found++))
+        done < <(bluetoothctl devices 2>/dev/null)
+    fi
+
+    if [[ $found -eq 0 ]]; then
+        warn "Keine BLE-MIDI-Geräte gefunden."
+        warn "Stelle sicher, dass der MD-BT01 eingeschaltet ist."
+        return 1
+    fi
+    return 0
+}
+
+cmd_pair() {
+    local mac="$1"
+    [[ -z "$mac" ]] && { err "MAC-Adresse fehlt: midi-bt-connect pair AA:BB:CC:DD:EE:FF"; return 1; }
+
+    log "Pairing mit ${CYAN}${mac}${NC}..."
+    bt_power_on
+
+    # Pair
+    if ! bluetoothctl pair "$mac" 2>&1 | grep -qE "Pairing successful|already exists"; then
+        err "Pairing fehlgeschlagen"
+        return 1
+    fi
+    log "Paired."
+
+    # Trust (auto-reconnect)
+    bluetoothctl trust "$mac" >/dev/null 2>&1
+    log "Trusted."
+
+    # Connect
+    if ! bluetoothctl connect "$mac" 2>&1 | grep -qE "Connection successful|already connected"; then
+        err "Verbindung fehlgeschlagen"
+        return 1
+    fi
+    log "Verbunden."
+
+    # Get device name and save
+    local name
+    name=$(bt_device_name "$mac")
+    [[ -z "$name" ]] && name="BLE-MIDI"
+    save_config "$mac" "$name"
+    log "Gespeichert: ${CYAN}${name}${NC} (${mac})"
+
+    # Wait for ALSA
+    log "Warte auf ALSA-Sequencer..."
+    if wait_for_alsa; then
+        log "ALSA-MIDI-Gerät erkannt."
+    else
+        warn "ALSA-MIDI-Gerät noch nicht sichtbar. Kann etwas dauern."
+    fi
+}
+
+cmd_connect() {
+    local mac="${1:-}"
+
+    if [[ -z "$mac" ]]; then
+        load_config
+        mac="$BT_DEVICE_MAC"
+    fi
+    [[ -z "$mac" ]] && { err "Kein Gerät gespeichert. Nutze: midi-bt-connect pair MAC"; return 1; }
+
+    if bt_is_connected "$mac"; then
+        log "Bereits verbunden: ${CYAN}${mac}${NC}"
+        return 0
+    fi
+
+    bt_power_on
+    log "Verbinde mit ${CYAN}${mac}${NC}..."
+    if bluetoothctl connect "$mac" 2>&1 | grep -qE "Connection successful|already connected"; then
+        log "Verbunden."
+        if wait_for_alsa; then
+            log "ALSA-MIDI-Gerät erkannt."
+        fi
+        return 0
+    else
+        err "Verbindung fehlgeschlagen"
+        return 1
+    fi
+}
+
+cmd_auto() {
+    # Silent auto-connect for startup scripts
+    load_config
+    [[ -z "$BT_DEVICE_MAC" ]] && return 1
+    [[ "$BT_AUTO_CONNECT" != "yes" ]] && return 1
+
+    if bt_is_connected "$BT_DEVICE_MAC"; then
+        return 0
+    fi
+
+    bt_power_on
+    if bluetoothctl connect "$BT_DEVICE_MAC" >/dev/null 2>&1; then
+        wait_for_alsa
+        return $?
+    fi
+    return 1
+}
+
+cmd_disconnect() {
+    load_config
+    local mac="${BT_DEVICE_MAC:-}"
+    [[ -z "$mac" ]] && { err "Kein Gerät gespeichert."; return 1; }
+
+    log "Trenne ${CYAN}${mac}${NC}..."
+    bluetoothctl disconnect "$mac" >/dev/null 2>&1
+    log "Getrennt."
+}
+
+cmd_status() {
+    load_config
+
+    if [[ -z "$BT_DEVICE_MAC" ]]; then
+        echo "Kein BLE-MIDI-Gerät gespeichert."
+        return 1
+    fi
+
+    echo "Gerät: ${BT_DEVICE_NAME:-unbekannt} ($BT_DEVICE_MAC)"
+    echo "Auto-Connect: ${BT_AUTO_CONNECT:-no}"
+
+    if bt_is_connected "$BT_DEVICE_MAC"; then
+        echo "Status: verbunden"
+        return 0
+    else
+        echo "Status: getrennt"
+        return 1
+    fi
+}
+
+cmd_forget() {
+    load_config
+
+    if [[ -z "$BT_DEVICE_MAC" ]]; then
+        warn "Kein Gerät gespeichert."
+        return 0
+    fi
+
+    local mac="$BT_DEVICE_MAC"
+    local name="$BT_DEVICE_NAME"
+
+    # Disconnect first
+    bluetoothctl disconnect "$mac" >/dev/null 2>&1 || true
+    # Remove from BlueZ
+    bluetoothctl remove "$mac" >/dev/null 2>&1 || true
+    # Remove config
+    rm -f "$BT_CONFIG"
+
+    log "Gerät vergessen: ${CYAN}${name}${NC} (${mac})"
+}
+
+# --- Main ---
+
+cmd="${1:-help}"
+shift 2>/dev/null || true
+
+case "$cmd" in
+    scan)       cmd_scan ;;
+    pair)       cmd_pair "${1:-}" ;;
+    connect)    cmd_connect "${1:-}" ;;
+    auto)       cmd_auto ;;
+    disconnect) cmd_disconnect ;;
+    status)     cmd_status ;;
+    forget)     cmd_forget ;;
+    *)
+        echo "midi-bt-connect - BLE MIDI Geräte-Manager"
+        echo ""
+        echo "Befehle:"
+        echo "  scan              BLE-MIDI-Geräte suchen"
+        echo "  pair MAC          Gerät pairen und verbinden"
+        echo "  connect [MAC]     Gespeichertes/angegebenes Gerät verbinden"
+        echo "  auto              Auto-Connect (für Startup-Scripts)"
+        echo "  disconnect        Verbindung trennen"
+        echo "  status            Verbindungsstatus anzeigen"
+        echo "  forget            Gespeichertes Gerät vergessen"
+        ;;
+esac

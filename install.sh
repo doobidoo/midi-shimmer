@@ -22,8 +22,13 @@ fi
 
 # Scripts
 mkdir -p ~/bin
-cp midi-shimmer midi-preset-switcher midi-shimmer-tui ~/bin/
-chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher ~/bin/midi-shimmer-tui
+cp midi-shimmer midi-preset-switcher midi-shimmer-tui midi-bt-connect ~/bin/
+chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher ~/bin/midi-shimmer-tui ~/bin/midi-bt-connect
+
+# Bluetooth: check group membership
+if ! groups | grep -q bluetooth; then
+    echo "Hinweis: Für BLE-MIDI 'sudo usermod -aG bluetooth $USER' ausführen und neu einloggen."
+fi
 
 # Presets
 mkdir -p ~/.config/midi-studio/presets

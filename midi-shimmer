@@ -307,9 +307,11 @@ watchdog() {
             kill "$SWITCHER_PID" 2>/dev/null || true
             sleep 1
 
-            # Warte auf USB-Devices (MIDI keyboard)
+            # Warte auf MIDI-Device (USB oder BLE)
             local wait=0
             while (( wait < 20 )); do
+                # BLE reconnect versuchen
+                command -v midi-bt-connect >/dev/null 2>&1 && midi-bt-connect auto 2>/dev/null || true
                 if find_midi_keyboard >/dev/null 2>&1; then
                     break
                 fi
@@ -366,11 +368,17 @@ trap stop_all SIGINT SIGTERM
 PRESET="${1:-warm-shimmer}"
 load_preset "$PRESET"
 
+# BLE MIDI Auto-Connect (vor USB-Detection)
+if command -v midi-bt-connect >/dev/null 2>&1; then
+    midi-bt-connect auto 2>/dev/null && sleep 2 && log "BLE-MIDI verbunden" || true
+fi
+
 # Prüfe Devices
 if ! detect_midi_device; then
     err "Kein MIDI-Keyboard gefunden!"
     err "Angeschlossene MIDI-Devices:"
     aconnect -l 2>/dev/null | grep "^client" || true
+    err "Bluetooth: ${CYAN}midi-bt-connect scan${NC}"
     exit 1
 fi
 
