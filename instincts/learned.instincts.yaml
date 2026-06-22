@@ -1,0 +1,40 @@
+version: "1.0"
+instincts:
+  verify-hardware-before-impl:
+    id: verify-hardware-before-impl
+    rule: "When implementing hardware-dependent features, verify hardware capabilities (drivers, versions, protocol support) BEFORE writing integration code. A 2-minute check prevents hours of untestable code."
+    domain: workflow
+    tags: [hardware, bluetooth, usb, drivers, prerequisites]
+    trigger_patterns:
+      - "bluetooth"
+      - "BLE"
+      - "USB"
+      - "hardware"
+      - "device"
+      - "adapter"
+      - "driver"
+    confidence: 0.75
+    min_confidence: 0.5
+    approved_by: human
+    active: true
+    created_at: "2026-03-21T00:00:00Z"
+    outcome_log: []
+
+  german-ui-midi-shimmer:
+    id: german-ui-midi-shimmer
+    rule: "In midi-shimmer, all user-facing text (log messages, TUI labels, error messages, menu items, help text) should be in German. Code comments and variable names stay English."
+    domain: i18n
+    tags: [midi-shimmer, german, i18n, ui-text]
+    trigger_patterns:
+      - "midi-shimmer"
+      - "log\\("
+      - "warn\\("
+      - "err\\("
+      - "status.*="
+      - "help_text"
+    confidence: 0.7
+    min_confidence: 0.5
+    approved_by: human
+    active: true
+    created_at: "2026-03-21T00:00:00Z"
+    outcome_log: []

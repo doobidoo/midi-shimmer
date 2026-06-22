@@ -11,15 +11,25 @@ Keys:
   Q            - Quit and stop all
 """
 
-VERSION = "0.5.1"
+VERSION = "0.6.1"
 
 import curses
 import os
 import subprocess
 import threading
 import time
-import signal
 import sys
+import json
+import logging
+
+try:
+    from flask import Flask, jsonify, send_from_directory
+    HAS_FLASK = True
+except ImportError as e:
+    HAS_FLASK = False
+    with open("/tmp/flask_import_error.txt", "w") as f:
+        import traceback
+        f.write(str(e) + "\n" + traceback.format_exc())
 
 PRESET_DIR = os.path.expanduser("~/.config/midi-studio/presets")
 NANO_PORT = None  # auto-detected at runtime
@@ -1111,7 +1121,7 @@ class MidiStudio:
             if commit:
                 if not self.chord_history or self.chord_history[-1] != commit:
                     self.chord_history.append(commit)
-                    if len(self.chord_history) > 24:
+                    if len(self.chord_history) > 1000:
                         self.chord_history.pop(0)
             self._pending_chord = ""
             self.peak_chord = ""
@@ -1164,7 +1174,7 @@ class MidiStudio:
                                 elif vel > 0:
                                     self.held_notes.add(note_num)
                                     self.sustained_notes.discard(note_num)
-                                    # Layer + Split: extra note-on
+                                    # Layer + Split: mirror note-on
                                     layer_ev = []
                                     if self.layer_active:
                                         layer_ev.append((0x90 | self.layer_channel, note_num, max(1, vel - 20)))
@@ -1174,7 +1184,7 @@ class MidiStudio:
                                         extra_midi = list(layer_ev)
                                 else:
                                     self._note_off(note_num)
-                                    # Layer + Split: extra note-off
+                                    # Layer + Split: mirror note-off
                                     layer_ev = []
                                     if self.layer_active:
                                         layer_ev.append((0x80 | self.layer_channel, note_num, 0))
@@ -1202,7 +1212,7 @@ class MidiStudio:
                                 note_num = int(parts[0].strip())
                                 self._note_off(note_num)
                                 self._update_chord()
-                                # Layer + Split: note-off
+                                # Layer + Split: mirror note-off
                                 off_ev = []
                                 if self.layer_active:
                                     off_ev.append((0x80 | self.layer_channel, note_num, 0))
@@ -1215,12 +1225,21 @@ class MidiStudio:
                         if extra_midi_off:
                             self._send_raw_midi(extra_midi_off)
                     elif "Control change" in line:
+                        cc_fwd = None
                         with self.lock:
                             try:
                                 cc_parts = line.split("controller")[1].split(",")
                                 cc_num = int(cc_parts[0].strip())
                                 cc_val = int(cc_parts[1].split("value")[1].strip()) if "value" in cc_parts[1] else 0
-                                # CC 64 = Sustain Pedal
+                                # Forward CC to layer/split (sustain, mod wheel, expression, etc.)
+                                fwd_ev = []
+                                if self.layer_active:
+                                    fwd_ev.append((0xB0 | self.layer_channel, cc_num, cc_val))
+                                if self.split_active:
+                                    fwd_ev.append((0xB0 | self.split_channel, cc_num, cc_val))
+                                if fwd_ev:
+                                    cc_fwd = list(fwd_ev)
+                                # CC 64 = Sustain Pedal — internal tracking + breadcrumb
                                 if cc_num == 64:
                                     if cc_val >= 64:
                                         # Pedal press = chord boundary → commit to breadcrumb
@@ -1228,14 +1247,14 @@ class MidiStudio:
                                         if bc:
                                             if not self.chord_history or self.chord_history[-1] != bc:
                                                 self.chord_history.append(bc)
-                                                if len(self.chord_history) > 24:
+                                                if len(self.chord_history) > 1000:
                                                     self.chord_history.pop(0)
                                             self._pending_chord = ""
                                             self.peak_chord = ""
                                             self.peak_note_count = 0
                                         self.sustain_on = True
                                     else:
-                                        # Pedal released — discard transient peak, recalculate from held notes only
+                                        # Pedal released
                                         self.sustain_on = False
                                         self._pending_chord = ""
                                         self.peak_chord = ""
@@ -1247,6 +1266,9 @@ class MidiStudio:
                             self.midi_activity.append(("CC", time.time()))
                             if len(self.midi_activity) > 20:
                                 self.midi_activity.pop(0)
+                        # Forward CC to layer/split outside lock
+                        if cc_fwd:
+                            self._send_raw_midi(cc_fwd)
                 proc.wait()
             except Exception:
                 pass
@@ -1588,11 +1610,11 @@ class MidiStudio:
                 seq = seq + list(reversed(seq[1:-1])) if len(seq) > 2 else seq
             elif pattern == 3:    # random
                 random.shuffle(seq)
-            step_time = 60.0 / bpm
             for n in seq:
                 with self.lock:
                     if not self.arp_active:
                         return
+                    step_time = 60.0 / self.arp_bpm
                 # Note on
                 self._send_raw_midi([(0x90, n, 80)])
                 time.sleep(step_time * 0.9)
@@ -1853,7 +1875,8 @@ def draw(stdscr, studio):
             # Row h-1:     Help bar
 
             # === Row 0: Header ===
-            title = f" MIDI SHIMMER v{VERSION} "
+            web_stat = " [WEB]" if HAS_FLASK else " [!FLASK]"
+            title = f" MIDI SHIMMER v{VERSION}{web_stat} "
             pad = (w - len(title)) // 2
             stdscr.addstr(0, 0, "─" * w, curses.color_pair(2))
             stdscr.addstr(0, max(0, pad), title, curses.color_pair(5) | curses.A_BOLD)
@@ -1929,7 +1952,7 @@ def draw(stdscr, studio):
                 if studio._pending_chord and time.time() - studio._pending_since >= studio._chord_settle_s:
                     if not studio.chord_history or studio.chord_history[-1] != studio._pending_chord:
                         studio.chord_history.append(studio._pending_chord)
-                        if len(studio.chord_history) > 24:
+                        if len(studio.chord_history) > 1000:
                             studio.chord_history.pop(0)
                     studio._pending_chord = ""
                     history = studio.chord_history[:]
@@ -1979,40 +2002,19 @@ def draw(stdscr, studio):
                         chord_root += tmp[1]
                     chord_quality = tmp[len(chord_root):]
 
-            # Generate ASCII art: root in dos_rebel (8h), quality in ansi_shadow (6h)
-            root_lines = []
-            qual_lines = []
-            render_root = chord_root if chord_root else display_chord
-            if _figlet and render_root:
-                try:
-                    art = _figlet.figlet_format(render_root, font="dos_rebel")
-                    root_lines = [l for l in art.split('\n') if l.strip()]
-                except Exception:
-                    root_lines = [render_root]
-            if not root_lines:
-                root_lines = [render_root or display_chord]
-            if _figlet and chord_quality:
-                try:
-                    art = _figlet.figlet_format(chord_quality, font="ansi_shadow")
-                    qual_lines = [l for l in art.split('\n') if l.strip()]
-                except Exception:
-                    pass
-
-            # Compose combined lines: root left, quality right (vertically centered)
-            root_w = max((len(l) for l in root_lines), default=0)
-            qual_h = len(qual_lines)
-            root_h = len(root_lines)
-            q_offset = max(0, (root_h - qual_h) // 2)
-            gap = 3
+            # Generate ASCII art: everything in dos_rebel (8h) for best readability
             art_lines = []
-            for i in range(root_h):
-                r = root_lines[i].ljust(root_w) if i < root_h else " " * root_w
-                qi = i - q_offset
-                if 0 <= qi < qual_h:
-                    q = qual_lines[qi]
-                else:
-                    q = ""
-                art_lines.append(f"{r}{' ' * gap}{q}")
+            if _figlet and display_chord and display_chord != "···":
+                try:
+                    # Rendering the whole chord at once maintains correct spacing and font consistency.
+                    # 'slant' is chosen as a more readable yet 'jazzy' alternative.
+                    art = _figlet.figlet_format(display_chord, font="slant")
+                    art_lines = [l for l in art.split('\n') if l.strip()]
+                except Exception:
+                    art_lines = [display_chord]
+            
+            if not art_lines:
+                art_lines = [display_chord]
 
             # Truncate to max height
             art_lines = art_lines[:ART_LINES_MAX]
@@ -2556,6 +2558,37 @@ def draw(stdscr, studio):
             raise
 
 
+def start_web_server(studio):
+    """Start the Flask server for Live View."""
+    script_dir = os.path.dirname(os.path.realpath(__file__))
+    web_dir = os.path.join(script_dir, 'web')
+    
+    app = Flask(__name__)
+    
+    # Disable logging to avoid terminal clutter
+    log = logging.getLogger('werkzeug')
+    log.setLevel(logging.ERROR)
+
+    @app.route('/')
+    def index():
+        return send_from_directory(web_dir, 'index.html')
+
+    @app.route('/api/chord')
+    def get_chord():
+        with studio.lock:
+            return jsonify({
+                "chord": studio.current_chord,
+                "history": studio.chord_history[-100:]
+            })
+
+    try:
+        # Run on local interface
+        app.run(host='127.0.0.1', port=5000, threaded=True, debug=False)
+    except Exception as e:
+        with open("/tmp/shimmer_web_error.txt", "w") as f:
+            f.write(str(e))
+
+
 def main():
     studio = MidiStudio()
     studio.load_presets()
@@ -2570,6 +2603,9 @@ def main():
         threading.Thread(target=studio.listen_midi, daemon=True),
         threading.Thread(target=studio.listen_nano, daemon=True),
     ]
+    if HAS_FLASK:
+        threads.append(threading.Thread(target=start_web_server, args=(studio,), daemon=True))
+    
     for t in threads:
         t.start()
 
