@@ -134,6 +134,149 @@
                 transform: scale(1);
             }
         }
+
+        #keyboard-wrap {
+            width: min(92vw, 1500px);
+            margin-top: 30px;
+        }
+
+        #keyboard {
+            --white-count: 42;
+            --w: calc(100% / var(--white-count));
+            --bw: calc(var(--w) * 0.62);
+            position: relative;
+            display: flex;
+            width: max(100%, calc(var(--white-count) * 28px));
+            height: clamp(70px, 17vh, 150px);
+            border: 3px solid var(--ink-color);
+            border-radius: 6px;
+            background: var(--ink-color);
+            box-shadow: 8px 8px 0px rgba(0, 0, 0, 0.1);
+            transform: rotate(-0.5deg);
+            overflow: hidden;
+        }
+
+        .key {
+            transition: background 0.08s linear;
+            user-select: none;
+        }
+
+        .key-white {
+            flex: 1 1 0;
+            min-width: 0;
+            box-sizing: border-box;
+            border-right: 2px solid var(--ink-color);
+            background: #fffdf5;
+            position: relative;
+        }
+
+        .key-white:last-of-type {
+            border-right: none;
+        }
+
+        .key-white .lbl {
+            position: absolute;
+            bottom: 4px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: clamp(0.5rem, 0.9vh, 0.8rem);
+            color: rgba(26, 26, 26, 0.45);
+            pointer-events: none;
+        }
+
+        .key-black {
+            position: absolute;
+            top: 0;
+            width: var(--bw);
+            height: 62%;
+            box-sizing: border-box;
+            border-radius: 0 0 3px 3px;
+            background: #2b2b2b;
+            z-index: 2;
+        }
+
+        .key-black .lbl {
+            position: absolute;
+            bottom: 3px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: clamp(0.45rem, 0.75vh, 0.65rem);
+            color: rgba(255, 255, 255, 0.35);
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .key-black:hover .lbl,
+        .key-black.held .lbl,
+        .key-black.sustained .lbl {
+            opacity: 1;
+        }
+
+        .key-white.held {
+            background: var(--accent-color);
+            animation: keypress 0.18s ease-out;
+        }
+
+        .key-black.held {
+            background: var(--accent-color);
+            animation: keypress 0.18s ease-out;
+        }
+
+        .key-white.sustained {
+            background: #f9c9c9;
+        }
+
+        .key-black.sustained {
+            background: #8a3a3a;
+        }
+
+        .key-white.held .lbl,
+        .key-black.held .lbl {
+            color: #fff;
+        }
+
+        @keyframes keypress {
+            0% {
+                transform: translateY(0);
+            }
+
+            40% {
+                transform: translateY(3px);
+            }
+
+            100% {
+                transform: translateY(0);
+            }
+        }
+
+        #keyboard-legend {
+            display: flex;
+            gap: 18px;
+            align-items: center;
+            justify-content: center;
+            margin-top: 14px;
+            font-size: 1rem;
+            opacity: 0.6;
+        }
+
+        .sw {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border: 2px solid var(--ink-color);
+            vertical-align: -2px;
+            margin-right: 5px;
+        }
+
+        .sw.held {
+            background: var(--accent-color);
+        }
+
+        .sw.sustained {
+            background: #f9c9c9;
+        }
     </style>
 </head>
 
@@ -145,9 +288,85 @@
         <div class="underline"></div>
     </div>
 
+    <div id="keyboard-wrap">
+        <div id="keyboard" role="group" aria-label="Klaviatur"></div>
+        <div id="keyboard-legend">
+            <span><span class="sw held"></span>gedrückt</span>
+            <span><span class="sw sustained"></span>Pedal</span>
+            <span id="keyboard-range"></span>
+            <span id="keyboard-offrange"></span>
+        </div>
+    </div>
+
     <div id="status">MIDI SHIMMER v0.6.1 LIVE</div>
 
     <script>
+        const FIRST_NOTE = 36;   // C2
+        const OCTAVES = 6;       // C2 .. B7
+        const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+        const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
+
+        const keyboardEl = document.getElementById('keyboard');
+        const keyEls = new Map();
+        let prevHeld = new Set();
+        let prevSustained = new Set();
+
+        function noteName(midi) {
+            return NOTE_NAMES[midi % 12] + (Math.floor(midi / 12) - 1);
+        }
+
+        function buildKeyboard() {
+            const last = FIRST_NOTE + OCTAVES * 12;
+            let whitesBefore = 0;
+            for (let midi = FIRST_NOTE; midi < last; midi++) {
+                const isBlack = BLACK_PCS.has(midi % 12);
+                const key = document.createElement('div');
+                key.className = 'key ' + (isBlack ? 'key-black' : 'key-white');
+                key.dataset.midi = midi;
+                key.title = noteName(midi);
+                key.setAttribute('aria-label', noteName(midi));
+
+                const lbl = document.createElement('span');
+                lbl.className = 'lbl';
+                if (!isBlack) {
+                    lbl.textContent = midi % 12 === 0 ? noteName(midi) : '';
+                } else {
+                    key.style.left = `calc(var(--w) * ${whitesBefore} - var(--bw) / 2)`;
+                    lbl.textContent = noteName(midi);
+                }
+                key.appendChild(lbl);
+
+                if (!isBlack) whitesBefore++;
+                keyboardEl.appendChild(key);
+                keyEls.set(midi, key);
+            }
+            document.getElementById('keyboard-range').textContent =
+                noteName(FIRST_NOTE) + ' – ' + noteName(last - 1);
+        }
+
+        function updateKeyboard(held, sustained) {
+            const nextHeld = new Set(held);
+            const nextSustained = new Set(sustained);
+            const touched = new Set([...prevHeld, ...prevSustained, ...nextHeld, ...nextSustained]);
+
+            for (const midi of touched) {
+                const el = keyEls.get(midi);
+                if (!el) continue;
+                el.classList.toggle('held', nextHeld.has(midi));
+                el.classList.toggle('sustained', nextSustained.has(midi));
+            }
+
+            const last = FIRST_NOTE + OCTAVES * 12;
+            const outside = [...nextHeld, ...nextSustained].filter(n => n < FIRST_NOTE || n >= last);
+            document.getElementById('keyboard-offrange').textContent =
+                outside.length ? 'außerhalb: ' + [...new Set(outside)].sort((a, b) => a - b).map(noteName).join(' ') : '';
+
+            prevHeld = nextHeld;
+            prevSustained = nextSustained;
+        }
+
+        buildKeyboard();
+
         let lastChord = "";
         const chordEl = document.getElementById('chord');
         const historyEl = document.getElementById('history');
@@ -156,6 +375,8 @@
             try {
                 const response = await fetch('/api/chord');
                 const data = await response.json();
+
+                updateKeyboard(data.held || [], data.sustained || []);
 
                 if (data.chord !== lastChord) {
                     lastChord = data.chord;
