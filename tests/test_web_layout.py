@@ -41,5 +41,26 @@ class ChordBoxLayoutTest(unittest.TestCase):
         self.assertIn('#chord', media.group(1))
 
 
+class BreadcrumbSpacingTest(unittest.TestCase):
+
+    def setUp(self):
+        self.css = read_index()
+
+    def test_breadcrumbs_stay_in_normal_flow_so_the_gap_is_guaranteed(self):
+        rule = css_rule(self.css, '#history')
+        self.assertNotIn('position: absolute', rule)
+
+    def test_a_visible_gap_is_reserved_below_the_breadcrumbs(self):
+        margin = re.search(r'margin-bottom:\s*(\d+)px;', css_rule(self.css, '#history'))
+        self.assertIsNotNone(margin)
+        self.assertGreaterEqual(int(margin.group(1)), 30)
+
+    def test_chord_and_keyboard_are_centered_in_the_space_below(self):
+        rule = css_rule(self.css, '#stage')
+        self.assertIsNotNone(rule)
+        self.assertIn('flex: 1', rule)
+        self.assertIn('justify-content: center', rule)
+
+
 if __name__ == '__main__':
     unittest.main()

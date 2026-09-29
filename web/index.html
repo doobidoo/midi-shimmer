@@ -76,12 +76,29 @@
             opacity: 0.5;
         }
 
+        #top {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 100%;
+            box-sizing: border-box;
+            padding: 20px;
+        }
+
+        #stage {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+
         #history {
-            position: absolute;
-            top: 20px;
-            left: 20px;
-            right: 20px;
-            max-height: 30vh;
+            flex: 0 0 auto;
+            margin: 0;
+            margin-bottom: 34px;
+            max-height: 24vh;
             display: flex;
             flex-wrap: wrap;
             align-content: flex-start;
@@ -303,20 +320,24 @@
 </head>
 
 <body>
-    <div id="history"></div>
+    <div id="top">
+        <div id="history"></div>
 
-    <div id="container">
-        <div id="chord">···</div>
-        <div class="underline"></div>
-    </div>
+        <div id="stage">
+            <div id="container">
+                <div id="chord">···</div>
+                <div class="underline"></div>
+            </div>
 
-    <div id="keyboard-wrap">
-        <div id="keyboard" role="group" aria-label="Klaviatur"></div>
-        <div id="keyboard-legend">
-            <span><span class="sw held"></span>gedrückt</span>
-            <span><span class="sw sustained"></span>Pedal</span>
-            <span id="keyboard-range"></span>
-            <span id="keyboard-offrange"></span>
+            <div id="keyboard-wrap">
+                <div id="keyboard" role="group" aria-label="Klaviatur"></div>
+                <div id="keyboard-legend">
+                    <span><span class="sw held"></span>gedrückt</span>
+                    <span><span class="sw sustained"></span>Pedal</span>
+                    <span id="keyboard-range"></span>
+                    <span id="keyboard-offrange"></span>
+                </div>
+            </div>
         </div>
     </div>
 
