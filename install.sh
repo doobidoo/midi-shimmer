@@ -25,6 +25,11 @@ mkdir -p ~/bin
 cp midi-shimmer midi-preset-switcher midi-shimmer-tui midi-bt-connect ~/bin/
 chmod +x ~/bin/midi-shimmer ~/bin/midi-preset-switcher ~/bin/midi-shimmer-tui ~/bin/midi-bt-connect
 
+# Web UI (Live View) - the TUI serves it from its own directory
+mkdir -p ~/bin/web/static
+cp web/index.html ~/bin/web/
+cp -r web/static/. ~/bin/web/static/ 2>/dev/null || true
+
 # Bluetooth: check group membership
 if ! groups | grep -q bluetooth; then
     echo "Hinweis: Für BLE-MIDI 'sudo usermod -aG bluetooth $USER' ausführen und neu einloggen."
