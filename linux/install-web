@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Install an independent, on-demand launcher. Refuse existing unrelated paths.
+set -euo pipefail
+root=$(dirname "$(dirname "$(realpath "$0")")")
+home="$HOME/.local/share/midi-shimmer"
+service="$HOME/.config/systemd/user/midi-shimmer-web.service"
+desktop="$HOME/.local/share/applications/midi-shimmer-web.desktop"
+launcher="$HOME/.local/bin/midi-shimmer-web"
+mkdir -p "$home" "$(dirname "$service")" "$(dirname "$desktop")" "$(dirname "$launcher")"
+for file in "$home/current" "$service" "$desktop" "$launcher"; do
+  if [[ -e "$file" || -L "$file" ]]; then
+    echo "Bereits vorhanden: $file" >&2
+    exit 1
+  fi
+done
+ln -s "$root" "$home/current"
+ln -s "$home/current/linux/midi-shimmer-web.service" "$service"
+ln -s "$home/current/linux/open-studio" "$launcher"
+set -C
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MIDI Shimmer Web' \
+  'Comment=Live-Akkorde, Klänge und MIDI-Geräte' 'Icon=audio-x-generic' \
+  "Exec=\"$launcher\"" 'Terminal=false' 'Categories=AudioVideo;Audio;Music;' > "$desktop"
+systemctl --user daemon-reload
+systemctl --user start midi-shimmer-web.service

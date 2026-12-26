@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+systemctl --user start midi-shimmer-web.service
+for attempt in {1..60}; do
+  if curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:5000/api/state 2>/dev/null | grep -q '"presets"'; then
+    exec xdg-open http://127.0.0.1:5000/
+  fi
+  sleep .25
+done
+notify-send 'MIDI Shimmer' 'Start fehlgeschlagen. Bitte das Benutzerprotokoll für midi-shimmer-web.service prüfen.' || true
+exit 1

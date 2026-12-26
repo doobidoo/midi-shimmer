@@ -1,0 +1,1 @@
+"""MIDI Shimmer browser instrument."""

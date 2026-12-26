@@ -1,5 +1,16 @@
 # midi-shimmer
 
+## MIDI Shimmer Web
+
+Play through FluidSynth and Dragonfly Hall from a local browser. **Live** shows
+chords, the keyboard and sustain. **Klang** controls six presets, volume and
+reverb. **Geräte** selects the MIDI input and stereo output.
+
+See the [browser setup guide](docs/web-studio.md) for installation and testing.
+The original terminal workflow is documented below.
+
+## Terminal setup
+
 MIDI synthesizer setup with shimmer reverb effect for live playing on Linux.
 
 Routes a USB-MIDI keyboard through FluidSynth (General MIDI Soundfont) and Dragonfly Hall Reverb via PipeWire-JACK, with a terminal UI for real-time chord analysis and preset management.
