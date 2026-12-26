@@ -175,7 +175,14 @@ class MidiInput:
     def ports(self):
         import rtmidi
         with self._control:
-            return list(self._scan() if self._device is not None else _inputs(rtmidi.MidiIn()))
+            if self._device is not None:
+                return list(self._scan())
+            # RtMidi holds a native ALSA client even when no port is open.
+            probe = rtmidi.MidiIn()
+            try:
+                return list(_inputs(probe))
+            finally:
+                probe.delete()
 
     def select(self, name):
         if not name:
@@ -184,9 +191,6 @@ class MidiInput:
         import rtmidi
         with self._control:
             device = rtmidi.MidiIn()
-            inputs = _inputs(device)
-            if name not in inputs:
-                raise ValueError('MIDI input unavailable or ambiguous')
 
             def receive(event, data=None):
                 message, _delta = event
@@ -194,15 +198,18 @@ class MidiInput:
                     if self._device is device:
                         self._feed(message)
 
-            self._disconnect()
-            index, source = inputs[name]
-            device.open_port(index)
             try:
+                inputs = _inputs(device)
+                if name not in inputs:
+                    raise ValueError('MIDI input unavailable or ambiguous')
+                self._disconnect()
+                index, source = inputs[name]
+                device.open_port(index)
                 if _inputs(device).get(name) != inputs[name]:
                     raise ValueError('MIDI input changed while opening')
                 device.set_callback(receive)
             except Exception:
-                device.close_port()
+                device.delete()
                 raise
             with self._delivery:
                 self._device = device
@@ -217,7 +224,10 @@ class MidiInput:
             try:
                 device.cancel_callback()
             finally:
-                device.close_port()
+                try:
+                    device.close_port()
+                finally:
+                    device.delete()
 
     def close(self):
         with self._control:

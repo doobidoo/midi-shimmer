@@ -135,6 +135,7 @@ class PerformanceTest(unittest.TestCase):
 
 class VirtualKeyboard:
     def __init__(self, ports):
+        self.deleted = False
         self.get_ports = ports.copy
         self.callback = self.opened = None
 
@@ -149,6 +150,10 @@ class VirtualKeyboard:
 
     def close_port(self):
         self.opened = None
+
+    def delete(self):
+        self.opened = None
+        self.deleted = True
 
 
 class MidiInputTest(unittest.TestCase):
@@ -181,6 +186,15 @@ class MidiInputTest(unittest.TestCase):
         self.assertIsNone(port.opened)
         callback(([144, 61, 70], 0.01), None)
         self.assertEqual(self.received, [[144, 60, 70]])
+
+    def test_scans_and_closed_ports_release_native_clients(self):
+        for _ in range(8):
+            self.midi.ports()
+        with self.assertRaises(ValueError):
+            self.midi.select('missing')
+        self.midi.select('Yamaha:S90 ES')
+        self.midi.close()
+        self.assertTrue(all(d.deleted for d in self.devices))
 
     def test_connection_tracks_raw_identity_across_reorder_and_replug(self):
         self.assertFalse(self.midi.connected())
