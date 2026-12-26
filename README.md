@@ -1,5 +1,13 @@
 # midi-shimmer
 
+## Browser instrument
+
+On the configured iMacs, launch **MIDI Shimmer Web** in the application menu.
+Choose the keyboard and stereo output in **Geräte**. **Klang** sets the preset,
+volume and Dragonfly Hall mix. **Live** shows chords, history and sustain.
+See [the web setup guide](docs/web-studio.md) for dependencies and operation.
+The original terminal workflow is documented below.
+
 MIDI synthesizer setup with shimmer reverb effect for live playing on Linux.
 
 Routes a USB-MIDI keyboard through FluidSynth (General MIDI Soundfont) and Dragonfly Hall Reverb via PipeWire-JACK, with a terminal UI for real-time chord analysis and preset management.

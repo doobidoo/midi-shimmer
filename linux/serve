@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$(realpath "$0")")/.."
+runtime="$HOME/.local/share/midi-shimmer/runtime/usr"
+if [[ -x "$runtime/bin/jalv" ]]; then
+  export PATH="$runtime/bin:$PATH"
+  export LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  py=$(python3 -c 'import sys;print("python%d.%d" % sys.version_info[:2])')
+  export PYTHONPATH="$runtime/lib/$py/site-packages"
+  export LV2_PATH="$runtime/lib/lv2:/usr/local/lib/lv2:/usr/lib/lv2"
+  export SUIL_MODULE_DIR="$runtime/lib/suil-0"
+elif [[ -x "$HOME/.local/share/midi-shimmer/hall/bin/jalv" ]]; then
+  # Jalv 1.8 on Ubuntu did not reliably apply runtime LV2 control changes.
+  export PATH="$HOME/.local/share/midi-shimmer/hall/bin:$PATH"
+fi
+exec pw-jack python3 -B -m shimmer.app
