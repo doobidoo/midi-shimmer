@@ -10,6 +10,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.serving import make_server
 
 from .engine import Engine
+from .mic import Reverb
 from .performance import MidiInput, Performance
 from .settings import CONFIG, ROOT, defaults, load, load_presets, percent, save
 
@@ -26,11 +27,12 @@ def soundfont():
 
 
 class Studio:
-    def __init__(self, engine, path, midi_factory=MidiInput):
+    def __init__(self, engine, path, midi_factory=MidiInput, mic_factory=Reverb):
         self.lock = threading.RLock()
         self.engine = engine
         self.performance = Performance(engine.send)
         self.midi = midi_factory(self.performance.feed)
+        self.mic = mic_factory()
         self.presets = load_presets()
         self.path = path
         self.cfg = load(path, self.presets)
@@ -44,6 +46,10 @@ class Studio:
             values = {k: v for k, v in self.cfg.items() if k != 'levels'}
             return dict(**self.performance.snapshot(), **values, **self.levels,
                         inputs=self.inputs, outputs=self.outputs, ready=bool(self.active_out),
+                        mic_ready=self.mic.active,
+                        mic_dry=self.cfg['mic_levels']['dry'],
+                        mic_early=self.cfg['mic_levels']['early'],
+                        mic_late=self.cfg['mic_levels']['late'],
                         presets=list(self.presets), error=self.error)
 
     @property
@@ -67,6 +73,7 @@ class Studio:
             try:
                 self.midi.close()
             finally:
+                self.mic.close()
                 self._stop()
 
     def _input(self):
@@ -98,17 +105,29 @@ class Studio:
             self.active_out = name
             self.performance.revoice(self.apply)
 
+    def _mic(self):
+        if not self.cfg['mic'] or not self.active_out:
+            self.mic.close()
+        elif not self.mic.healthy():
+            self.mic.start(self.cfg['output'], self.cfg['mic_levels'])
+        else:
+            self.mic.apply(self.cfg['mic_levels'])
+
     def refresh(self):
         with self.lock:
             errors = []
-            for operation in (self._input, self._output):
+            for operation in (self._input, self._output, self._mic):
                 try:
                     error = operation()
                     if error:
                         errors.append(error)
                 except Exception as exc:
+                    with suppress(Exception):
+                        self.mic.close()
                     if operation == self._output:
                         self._stop()
+                    elif operation == self._mic:
+                        pass
                     else:
                         self.inputs = []
                         self.active_in = ''
@@ -155,6 +174,10 @@ class Studio:
                     self.cfg['preset'] = value
                 elif action == 'audio' and type(value) is bool:
                     self.cfg['audio'] = value
+                elif action == 'mic' and type(value) is bool:
+                    self.cfg['mic'] = value
+                elif action in ('mic_dry', 'mic_early', 'mic_late') and percent(value):
+                    self.cfg['mic_levels'][action[4:]] = value
                 elif action == 'input' and (value == '' or value in self.inputs):
                     self.cfg['input'] = value
                 elif action == 'output' and value in self.outputs:
@@ -162,7 +185,8 @@ class Studio:
                 else:
                     raise ValueError('Unbekannte Einstellung oder ungültiger Wert')
                 try:
-                    if action in ('input', 'output', 'audio'):
+                    if action in ('input', 'output', 'audio', 'mic',
+                                  'mic_dry', 'mic_early', 'mic_late'):
                         self.refresh()
                     elif action == 'preset' and value != previous['preset'] and self.active_out:
                         self.performance.revoice(self.apply)

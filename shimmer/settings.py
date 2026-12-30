@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .mic import LEVELS as MIC_LEVELS
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = Path.home() / '.config'
 LIMITS = {'GM_PROGRAM': (0, 127), 'GAIN': (0, 1), 'REVERB_ROOM': (0, 1),
@@ -54,7 +56,8 @@ def defaults(preset):
 
 
 def load(path, presets):
-    data = dict(input='', output='', audio=True, preset='Warm Shimmer',
+    data = dict(input='', output='', audio=True, mic=False,
+                mic_levels=dict(MIC_LEVELS), preset='Warm Shimmer',
                 levels={k: defaults(p) for k, p in presets.items()})
     try:
         saved = json.loads(path.read_text())
@@ -62,10 +65,13 @@ def load(path, presets):
         return data
     if not isinstance(saved, dict):
         return data
-    for key in ('input', 'output', 'audio', 'preset'):
+    for key in ('input', 'output', 'audio', 'mic', 'preset'):
         value = saved.get(key)
         if type(value) is type(data[key]) and (key != 'preset' or value in presets):
             data[key] = value
+    if isinstance(saved.get('mic_levels'), dict):
+        data['mic_levels'].update({k: saved['mic_levels'][k] for k in MIC_LEVELS
+                                   if percent(saved['mic_levels'].get(k))})
     if isinstance(saved.get('levels'), dict):
         for name, levels in data['levels'].items():
             values = saved['levels'].get(name)

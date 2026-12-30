@@ -15,11 +15,18 @@ class StudioTest(unittest.TestCase):
         self.engine.healthy.return_value = True
         self.midi = Mock()
         self.midi.ports.return_value = []
+        self.mic = Mock()
+        self.mic.active = False
+        self.mic.healthy.return_value = False
         self.init()
 
     def init(self):
-        self.studio = Studio(self.engine, self.path, lambda feed: self.midi)
+        self.studio = Studio(self.engine, self.path, lambda feed: self.midi,
+                             lambda: self.mic)
         self.studio.refresh()
+        self.mic.reset_mock()
+        self.mic.healthy.return_value = False
+        self.mic.active = False
         self.client = create_app(self.studio).test_client()
 
     def control(self, action, value=None, code=200):
@@ -27,6 +34,48 @@ class StudioTest(unittest.TestCase):
                                     headers={'Origin': 'http://localhost'})
         self.assertEqual(response.status_code, code, response.data)
         return response.json
+
+    def test_mic_reverb_follows_power_and_levels(self):
+        self.assertFalse(self.control('mic', True)['mic_ready'])
+        self.mic.start.assert_called_once_with(
+            'Built-in', {'dry': 60, 'early': 10, 'late': 30})
+        self.mic.healthy.return_value = True
+        self.mic.active = True
+        state = self.control('mic_dry', 40)
+        self.assertEqual((state['mic'], state['mic_ready'], state['mic_dry']),
+                         (True, True, 40))
+        self.mic.apply.assert_called_once_with({'dry': 40, 'early': 10, 'late': 30})
+        self.mic.start.assert_called_once()
+        self.control('mic_late', 55)
+        self.control('mic_early', 20)
+        self.assertEqual(self.mic.apply.call_args.args[0],
+                         {'dry': 40, 'early': 20, 'late': 55})
+        self.control('audio', False)
+        self.mic.close.assert_called_once()
+        self.mic.healthy.return_value = False
+        self.mic.active = False
+        self.control('audio', True)
+        self.assertEqual(self.mic.start.call_count, 2)
+        self.init()
+        state = self.client.get('/api/state').json
+        self.assertEqual((state['mic'], state['mic_dry'], state['mic_early'], state['mic_late']),
+                         (True, 40, 20, 55))
+
+    def test_mic_reverb_is_closed_on_shutdown(self):
+        self.control('mic', True)
+        self.studio.close()
+        self.mic.close.assert_called_once()
+
+    def test_mic_start_failure_is_reported_without_stopping_audio(self):
+        self.mic.start.side_effect = RuntimeError('Mikrofon fehlt')
+        state = self.control('mic', True)
+        self.assertEqual(state['error'], 'Mikrofon fehlt')
+        self.assertTrue(state['ready'])
+        self.mic.close.assert_called_once()
+        self.assertEqual(self.control('mic', 'yes', 400)['error'],
+                         'Unbekannte Einstellung oder ungültiger Wert')
+        self.assertEqual(self.control('mic_dry', 101, 400)['error'],
+                         'Unbekannte Einstellung oder ungültiger Wert')
 
     def test_views_share_one_studio(self):
         self.assertEqual(self.client.get('/api/chord').json['held'], [])
