@@ -4,6 +4,7 @@ After=pipewire.service wireplumber.service
 PartOf=graphical-session.target
 
 [Service]
+Environment=PIPEWIRE_LATENCY=512/48000
 ExecStart=%h/.local/share/midi-shimmer/current/linux/mic-reverb
 Restart=always
 RestartSec=2

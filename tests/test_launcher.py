@@ -14,3 +14,4 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("from shimmer.mic import main", (base / "mic-reverb").read_text())
         self.assertIn("PartOf=graphical-session.target", (base / "midi-shimmer-web.service").read_text())
         self.assertIn("PartOf=graphical-session.target", (base / "mic-reverb.service").read_text())
+        self.assertIn("PIPEWIRE_LATENCY=512/48000", (base / "mic-reverb.service").read_text())
