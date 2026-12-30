@@ -1,11 +1,14 @@
 """Single-keyboard MIDI routing and Live view state."""
 
 from collections import Counter, deque
+from pathlib import Path
 import re
 from threading import Lock
 from time import monotonic
 
 from .chords import ChordAnalyzer
+
+SEQ_CLIENTS = Path('/proc/asound/seq/clients')
 
 
 class Performance:
@@ -145,6 +148,26 @@ def _inputs(device):
             if name and counts[name] == 1 and not any(s in name.lower() for s in _SKIP)}
 
 
+def _subscribed(source):
+    """Check that ALSA still routes the active source to an RtMidi input port."""
+    try:
+        text = SEQ_CLIENTS.read_text(errors='replace')
+    except OSError:
+        return True
+    address = re.search(r' (\d+:\d+)$', source)
+    if address is None:
+        return True
+    for block in text.split('\nClient '):
+        if '"RtMidiIn Client"' not in block or '"RtMidi input"' not in block:
+            continue
+        for line in block.splitlines():
+            if 'Connected From:' in line:
+                ports = [part.strip() for part in line.split('Connected From:', 1)[1].split(',')]
+                if address.group(1) in ports:
+                    return True
+    return False
+
+
 class MidiInput:
     """Manage one RtMidi subscription. feed(message) runs on the RtMidi
     thread and must not acquire the caller's device-management lock.
@@ -165,12 +188,12 @@ class MidiInput:
         return inputs
 
     def connected(self):
-        """Check the active ALSA address, independent of enumeration order."""
+        """Check the active ALSA address and its live subscription."""
         with self._control:
             if self._device is None:
                 return False
             self._scan()
-            return self._source is not None
+            return self._source is not None and _subscribed(self._source)
 
     def ports(self):
         import rtmidi

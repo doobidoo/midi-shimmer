@@ -170,6 +170,14 @@ class MidiInputTest(unittest.TestCase):
         module = patch.dict(sys.modules, rtmidi=SimpleNamespace(MidiIn=create))
         module.start()
         self.addCleanup(module.stop)
+        self.seq = SimpleNamespace(read_text=lambda **_: '\n'.join(
+            f'Client 130 : "RtMidiIn Client" [User Legacy]\n'
+            f'  Port   0 : "RtMidi input" (-We-)\n'
+            f'    Connected From: {d.opened.rsplit(" ", 1)[1]}\n'
+            for d in self.devices if d.opened))
+        seq = patch('shimmer.performance.SEQ_CLIENTS', self.seq)
+        seq.start()
+        self.addCleanup(seq.stop)
         self.received = []
         self.midi = MidiInput(self.received.append)
         self.addCleanup(self.midi.close)
@@ -211,6 +219,25 @@ class MidiInputTest(unittest.TestCase):
         self.assertFalse(self.midi.connected())
         self.midi.close()
         self.assertFalse(self.midi.connected())
+
+    def test_dropped_alsa_subscription_is_detected_and_restored(self):
+        seq_text = '''Client  20 : "Yamaha" [Kernel Legacy]
+  Port   1 : "S90 ES" (RWeX) [In/Out]
+    Connecting To: 130:0
+Client 130 : "RtMidiIn Client" [User Legacy]
+  Port   0 : "RtMidi input" (-We-) [Out]
+    Connected From: 20:1
+'''
+        live = self.seq.read_text
+        self.seq.read_text = lambda **_: seq_text
+        self.midi.select('Yamaha:S90 ES')
+        self.assertTrue(self.midi.connected())
+        seq_text = seq_text.replace('    Connected From: 20:1\n', '')
+        self.assertFalse(self.midi.connected())
+        self.seq.read_text = live
+        self.midi.select('Yamaha:S90 ES')
+        self.assertTrue(self.midi.connected())
+        self.assertEqual(self.devices[-1].opened, 'Yamaha:S90 ES 20:1')
 
     def test_port_change_during_open_cannot_subscribe_to_wrong_device(self):
         def unplug(device, index):
