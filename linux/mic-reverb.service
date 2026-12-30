@@ -1,0 +1,14 @@
+[Unit]
+Description=Mikrofon-Hall (Dragonfly Reverb)
+After=pipewire.service wireplumber.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/share/midi-shimmer/current/linux/mic-reverb
+Restart=always
+RestartSec=2
+TimeoutStopSec=12
+KillMode=mixed
+NoNewPrivileges=true
+UMask=0077
+LimitCORE=0
