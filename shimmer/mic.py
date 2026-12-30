@@ -1,37 +1,36 @@
 """Wet Dragonfly Hall reverb for the Focusrite microphone."""
 
-import logging
-import signal
 import subprocess
-from threading import Event
 from time import monotonic, sleep
 
 from .engine import HALL_URI, _graph, _outputs
 
 NAME = 'mic-hall'
 INPUT = 'Input 1 Mic'
-OUTPUT = 'Scarlett 2i4 Line 1-2'
-LEVELS = {'dry_level': 60, 'early_level': 10, 'late_level': 30}
+LEVELS = {'dry': 60, 'early': 10, 'late': 30}
+CONTROLS = {'dry': 'dry_level', 'early': 'early_level', 'late': 'late_level'}
 
 
 class Reverb:
-    def __init__(self, input_hint=INPUT, output_hint=OUTPUT, levels=None):
+    def __init__(self, input_hint=INPUT):
         self.input_hint = input_hint
-        self.output_hint = output_hint
-        self.levels = dict(LEVELS if levels is None else levels)
+        self.levels = {}
         self._host = None
         self._routes = []
-        self.stop_event = Event()
 
-    def _start(self):
+    @property
+    def active(self):
+        return self._host is not None and self._host.poll() is None
+
+    def start(self, output, levels):
         ports = _graph()
         sources = [port for port in ports
                    if port.endswith(':capture_MONO') and self.input_hint in port]
         pairs = _outputs(ports)
-        pair = next((p for name, p in pairs.items() if self.output_hint in name), None)
-        if len(sources) != 1 or not pair:
+        if len(sources) != 1 or output not in pairs:
             raise RuntimeError('Mikrofon oder Audioausgang nicht verfügbar')
         source = sources[0]
+        pair = pairs[output]
         host = subprocess.Popen(
             ['pw-jack', 'jalv', '-n', NAME, HALL_URI],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
@@ -49,9 +48,6 @@ class Reverb:
             if monotonic() >= deadline:
                 raise RuntimeError('Fehlende JACK-Ports: ' + ', '.join(sorted(required - set(ports))))
             sleep(.03)
-        for key, value in self.levels.items():
-            host.stdin.write(f'set {key} {value}\n')
-        host.stdin.flush()
         routes = [(source, f'{NAME}:lv2_audio_in_1'),
                   (source, f'{NAME}:lv2_audio_in_2'),
                   (f'{NAME}:lv2_audio_out_1', pair[0]),
@@ -61,32 +57,27 @@ class Reverb:
         self._routes = routes
         if not self.healthy():
             raise RuntimeError('JACK-Verbindung zum Mikrofon-Hall unterbrochen')
+        self.apply(levels)
+
+    def apply(self, levels):
+        host = self._host
+        if not host or host.poll() is not None or dict(levels) == self.levels:
+            return
+        for key, value in levels.items():
+            host.stdin.write(f'set {CONTROLS[key]} {value}\n')
+        host.stdin.flush()
+        self.levels = dict(levels)
 
     def healthy(self):
-        host = self._host
-        if not host or host.poll() is not None or not self._routes:
+        if not self.active or not self._routes:
             return False
         ports = _graph()
         return all(dst in ports.get(src, ()) for src, dst in self._routes)
 
-    def run(self):
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(sig, lambda *_: self.stop_event.set())
-        while not self.stop_event.is_set():
-            if not self.healthy():
-                try:
-                    self._start()
-                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                    logging.warning('Mikrofon-Hall: %s', exc)
-                    self.stop()
-                    self.stop_event.wait(2)
-            else:
-                self.stop_event.wait(2)
-        self.stop()
-
-    def stop(self):
+    def close(self):
         host, self._host = self._host, None
         self._routes = []
+        self.levels = {}
         if host:
             if host.poll() is None:
                 host.terminate()
@@ -96,8 +87,3 @@ class Reverb:
                     host.kill()
                     host.wait()
             host.stdin.close()
-
-
-def main():
-    logging.basicConfig(level=logging.INFO, format='%(message)s')
-    Reverb().run()
