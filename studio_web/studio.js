@@ -129,6 +129,9 @@ function renderPort(select, names, selected, empty, allowDisconnect = false) {
 const sliders = [
     ['volume', el('volume'), el('vol')],
     ['hall', el('wet'), el('mix')],
+    ['mic_dry', el('micDry'), el('micDryOut')],
+    ['mic_early', el('micEarly'), el('micEarlyOut')],
+    ['mic_late', el('micLate'), el('micLateOut')],
 ];
 let previous = {};
 let message = '';
@@ -162,11 +165,17 @@ function render(state) {
     const input = el('midi').selectedOptions[0].text;
     const output = el('audio').selectedOptions[0].text;
     const status = !state.audio ? 'Audio aus' : state.ready ? output : output + ' · stumm';
-    el('devicesLine').textContent = input + ' → ' + status;
+    const micStatus = state.mic ? (state.mic_ready ? ' · Mikrofon-Hall an' : ' · Mikrofon-Hall startet') : '';
+    el('devicesLine').textContent = input + ' → ' + status + micStatus;
     el('summary').textContent = state.preset + ' · ' + state.volume + ' %';
     el('power').disabled = false;
     el('power').textContent = state.audio ? 'Audio aus' : 'Audio an';
     el('test').disabled = !state.audio || !state.ready;
+    const mic = el('micPower');
+    mic.disabled = false;
+    mic.textContent = state.mic ? 'Mikrofon-Hall aus' : 'Mikrofon-Hall an';
+    mic.setAttribute('aria-pressed', String(state.mic));
+    mic.classList.toggle('selected', state.mic);
     const feedback = message || state.error;
     if (el('feedback').textContent !== feedback) el('feedback').textContent = feedback;
     previous = state;
@@ -180,7 +189,8 @@ let revision = 0;
 async function control(action, value) {
     const item = {action, value};
     if (action === 'panic') queue.unshift(item);
-    else if (['volume', 'hall'].includes(action) && queue.at(-1)?.action === action) {
+    else if (['volume', 'hall', 'mic_dry', 'mic_early', 'mic_late'].includes(action)
+             && queue.at(-1)?.action === action) {
         queue[queue.length - 1] = item;
     } else queue.push(item);
     if (sending) return;
@@ -220,6 +230,7 @@ for (const [name, slider, output] of sliders) {
 el('midi').onchange = event => control('input', event.target.value);
 el('audio').onchange = event => control('output', event.target.value);
 el('power').onclick = () => control('audio', !previous.audio);
+el('micPower').onclick = () => control('mic', !previous.mic);
 for (const action of ['panic', 'reset', 'refresh', 'test']) {
     el(action).onclick = () => control(action);
 }
@@ -228,6 +239,7 @@ function disconnected() {
     el('devicesLine').textContent = 'Verbindung zu MIDI Shimmer unterbrochen.';
     el('test').disabled = true;
     el('power').disabled = true;
+    el('micPower').disabled = true;
     if (previous.held) {
         renderLive({chord: '', held: [], sustained: [], history: previous.history}, previous);
         previous = {};

@@ -366,6 +366,7 @@ footer{border-top:1px solid var(--rule);padding:14px 0;flex-wrap:wrap;gap:10px}
 #devicesLine,.hint{font-size:14px;color:#645e54}
 .pane{width:min(100%,780px);margin:auto;padding:clamp(24px,5vh,58px) 0}
 h1{font:700 clamp(34px,5vw,56px)/1.1 var(--hand);margin:0 0 10px}
+h2{font:700 22px var(--hand);margin:22px 0 0}
 .presets{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:24px 0}
 .presets button{font:700 22px var(--hand);padding:18px 8px;box-shadow:2px 3px #0001}
 .control{display:grid;grid-template-columns:minmax(130px,1fr) 2fr 68px;align-items:center;gap:16px;border-top:1px solid var(--rule);padding:22px 0;font-weight:650}
@@ -428,6 +429,10 @@ button:disabled,select:disabled{opacity:.55;cursor:default}
     <button id="power" disabled>Audio</button>
     <button id="test" class="invert" disabled>Testton</button>
 </div>
+<div class="row"><h2>Mikrofon-Hall</h2><button id="micPower" disabled>Mikrofon-Hall an</button></div>
+<label class="control">Mikrofon: Trocken<input type="range" id="micDry" disabled><output id="micDryOut" for="micDry"></output></label>
+<label class="control">Mikrofon: Früh<input type="range" id="micEarly" disabled><output id="micEarlyOut" for="micEarly"></output></label>
+<label class="control">Mikrofon: Hall<input type="range" id="micLate" disabled><output id="micLateOut" for="micLate"></output></label>
 </section>
 </main>
 <div id="feedback" role="status"></div>

@@ -11,6 +11,7 @@ function studio() {
         preset: 'Warm Shimmer', volume: 60, hall: 33,
         inputs: [], outputs: ['Speakers'], input: '', output: 'Speakers',
         audio: true, ready: true, error: '',
+        mic: false, mic_ready: false, mic_dry: 60, mic_early: 10, mic_late: 30,
         chord: '', held: [], sustained: [], history: [],
     };
     async function fetch(url, options = {}) {
@@ -137,6 +138,7 @@ test('A lost server cannot leave a stale connected status or active notes', asyn
     assert.match(get('#devicesLine').textContent, /unterbrochen/);
     assert.equal(get('.key.held'), null);
     assert.equal(get('#test').disabled, true);
+    assert.equal(get('#micPower').disabled, true);
     online = true;
     await new Promise(resolve => setTimeout(resolve, 180));
     assert.equal(get('.key.held').dataset.midi, '60');
@@ -153,6 +155,41 @@ test('Live keeps 6/9 intact and colors only the terminal bass note', async t => 
     await new Promise(resolve => setTimeout(resolve, 180));
     assert.equal(get('#chord').textContent, 'C6/9');
     assert.equal(get('#chord .bass'), null);
+});
+
+test('Geräte toggles microphone hall and shares its levels across tabs', async t => {
+    const backend = studio();
+    const first = await open(t, backend);
+    const second = await open(t, backend);
+    first('[data-page="devices"]').click();
+    assert.equal(first('#micPower').textContent, 'Mikrofon-Hall an');
+    assert.equal(first('#micDry').value, '60');
+    first('#micPower').click();
+    await settle();
+    assert.equal(backend.state.mic, true);
+    assert.equal(first('#micPower').getAttribute('aria-pressed'), 'true');
+    assert.match(first('#devicesLine').textContent, /Mikrofon-Hall startet/);
+    backend.state.mic_ready = true;
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.match(first('#devicesLine').textContent, /Mikrofon-Hall an/);
+    for (const [id, value] of [['micDry', 45], ['micEarly', 15], ['micLate', 40]]) {
+        const slider = first('#' + id);
+        slider.value = value;
+        slider.dispatchEvent(new slider.ownerDocument.defaultView.Event('input'));
+    }
+    await new Promise(resolve => setTimeout(resolve, 220));
+    assert.deepEqual(
+        [backend.state.mic_dry, backend.state.mic_early, backend.state.mic_late],
+        [45, 15, 40]);
+    assert.equal(second('#micPower').getAttribute('aria-pressed'), 'true');
+    assert.equal(second('#micDryOut').value, '45 %');
+    assert.equal(second('#micEarly').value, '15');
+    assert.equal(second('#micLate').value, '40');
+    first('#micPower').click();
+    await settle();
+    assert.equal(backend.state.mic, false);
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(second('#micPower').textContent, 'Mikrofon-Hall an');
 });
 
 test('Geräte lets the player disconnect a selected MIDI port without losing audio', async t => {
