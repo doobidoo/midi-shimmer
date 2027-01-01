@@ -66,13 +66,20 @@ buildKeyboard();
 
 const el = id => document.getElementById(id);
 const pages = document.querySelectorAll('[data-page]');
+function showLatestChord() {
+    const history = el('history');
+    history.scrollTop = history.scrollHeight;
+}
+window.addEventListener('resize', showLatestChord);
+document.fonts?.ready.then(showLatestChord);
+
 function show(page) {
     for (const button of pages) {
         const active = button.dataset.page === page;
         button.setAttribute('aria-pressed', String(active));
         el(button.dataset.page).hidden = !active;
     }
-    if (page === 'top') el('history').scrollLeft = el('history').scrollWidth;
+    if (page === 'top') showLatestChord();
 }
 for (const button of pages) button.onclick = () => show(button.dataset.page);
 el('summary').onclick = () => show('tone');
@@ -108,7 +115,7 @@ function renderLive(state, previous) {
             if (i === state.history.length - 1) item.setAttribute('aria-current', 'true');
             return item;
         }));
-        history.scrollLeft = history.scrollWidth;
+        showLatestChord();
     }
 }
 
@@ -164,7 +171,8 @@ function render(state) {
     }
     const input = el('midi').selectedOptions[0].text;
     const output = el('audio').selectedOptions[0].text;
-    const status = !state.audio ? 'Audio aus' : state.ready ? output : output + ' · stumm';
+    const status = !state.audio ? 'Audio aus' : state.idle ? 'Ruhemodus'
+        : state.ready ? output : output + ' · stumm';
     const micStatus = state.mic ? (state.mic_ready ? ' · Mikrofon-Hall an' : ' · Mikrofon-Hall startet') : '';
     el('devicesLine').textContent = input + ' → ' + status + micStatus;
     el('summary').textContent = state.preset + ' · ' + state.volume + ' %';
@@ -255,12 +263,15 @@ async function poll() {
         const response = await fetch('/api/state', {cache: 'no-store', signal: AbortSignal.timeout(3000)});
         if (!response.ok) throw new Error();
         const state = await response.json();
-        if (atStart === revision) render(state);
+        if (atStart === revision && JSON.stringify(state) !== JSON.stringify(previous)) render(state);
     } catch {
         if (atStart === revision) disconnected();
     } finally {
         polling = false;
     }
 }
-poll();
-setInterval(poll, 100);
+async function schedulePoll() {
+    await poll();
+    setTimeout(schedulePoll, previous.idle ? 1000 : 100);
+}
+schedulePoll();

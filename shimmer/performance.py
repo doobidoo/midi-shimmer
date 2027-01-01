@@ -30,16 +30,23 @@ class Performance:
             if panic is not None:
                 panic()
 
-    def revoice(self, change):
-        """Change synth voices between events, retaining only pedal and history."""
+    def revoice(self, change, *, resume=False):
+        """Only restore keys still down when waking the idle engine."""
         with self._lock:
-            self._clear_notes()
+            if not resume:
+                self._clear_notes()
             change()
             if self._pedal:
                 self._send([0xB0, 64, self._pedal])
+            if resume:
+                for key in sorted(self._held | self._sustained):
+                    self._send([0x90, key, self._velocities[key]])
+                    if key in self._sustained:
+                        self._send([0x80, key, 0])
 
     def _clear_notes(self):
         self._held = set()
+        self._velocities = {}
         self._sustained = set()
         self._chord = ''
         self._reset_peak()
@@ -113,6 +120,7 @@ class Performance:
             if kind in (0x80, 0x90):
                 if kind == 0x90 and data[1]:
                     self._held.add(key)
+                    self._velocities[key] = data[1]
                     self._sustained.discard(key)
                 elif key in self._held:
                     self._held.remove(key)

@@ -40,6 +40,18 @@ class PerformanceTest(unittest.TestCase):
         self.assertEqual(self.player.snapshot()['sustained'], [])
         self.assertEqual(self.sent[-1], [176, 64, 63])
 
+    def test_resume_replays_held_and_sustained_at_original_velocity(self):
+        self.play(60, velocity=61)
+        self.player.feed([0xb0, 64, 127])
+        self.play(60, velocity=0)
+        self.play(64, velocity=87)
+        self.sent.clear()
+        self.player.revoice(lambda: self.sent.append('change'), resume=True)
+        self.assertEqual(self.sent, ['change', [176, 64, 127], [144, 60, 61],
+                                     [128, 60, 0], [144, 64, 87]])
+        self.player.feed([0xb0, 64, 0])
+        self.assertEqual(self.player.snapshot()['sustained'], [])
+
     def test_revoice_discards_previous_notes_and_restores_current_pedal(self):
         self.play(60, 64, 67)
         self.player.feed([0xB3, 64, 80])

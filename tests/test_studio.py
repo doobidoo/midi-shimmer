@@ -35,7 +35,57 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(response.status_code, code, response.data)
         return response.json
 
-    def test_mic_reverb_follows_power_and_levels(self):
+    def test_idle_stops_audio_without_changing_settings_or_history(self):
+        self.control('volume', 31)
+        saved = self.path.read_bytes()
+        self.studio.idle_file = self.path.parent / 'idle'
+        self.studio.idle_file.touch()
+        self.studio.refresh()
+        self.engine.stop.assert_called_once()
+        self.engine.outputs.reset_mock()
+        self.studio.refresh()
+        self.engine.outputs.assert_not_called()
+        state = self.client.get('/api/state').json
+        self.assertTrue(state['idle'] and state['audio'])
+        self.assertFalse(state['ready'])
+        self.studio.performance.feed([144, 60, 84])
+        self.studio.performance.feed([144, 64, 100])
+        self.studio.performance.feed([128, 64, 0])
+        self.engine.send.reset_mock()
+        self.studio.idle_file.unlink()
+        self.studio.refresh()
+        self.assertTrue(self.studio.state()['ready'])
+        self.engine.send.assert_called_once_with([144, 60, 84])
+        self.assertEqual(self.studio.state()['held'], [60])
+        self.assertEqual(self.engine.apply.call_args.args[1], 31)
+        self.assertEqual(saved, self.path.read_bytes())
+
+    def test_starting_while_idle_listens_for_first_note_without_opening_audio(self):
+        self.midi.ports.return_value = ['Yamaha']
+        self.control('refresh')
+        self.control('input', 'Yamaha')
+        self.studio.close()
+        self.midi.reset_mock()
+        self.engine.reset_mock()
+        studio = Studio(self.engine, self.path, lambda feed: self.midi)
+        studio.idle_file = self.path.parent / 'idle'
+        studio.idle_file.touch()
+        studio.refresh()
+        self.midi.select.assert_called_once_with('Yamaha')
+        self.engine.start.assert_not_called()
+
+    def test_idle_never_turns_on_disabled_audio(self):
+        self.control('audio', False)
+        self.engine.start.reset_mock()
+        self.studio.idle_file = self.path.parent / 'idle'
+        self.studio.idle_file.touch()
+        self.studio.refresh()
+        self.studio.idle_file.unlink()
+        self.studio.refresh()
+        self.engine.start.assert_not_called()
+        self.assertFalse(self.studio.state()['audio'])
+
+    def test_mic_reverb_follows_power_idle_and_levels(self):
         self.assertFalse(self.control('mic', True)['mic_ready'])
         self.mic.start.assert_called_once_with(
             'Built-in', {'dry': 60, 'early': 10, 'late': 30})
@@ -61,10 +111,20 @@ class StudioTest(unittest.TestCase):
         self.assertEqual((state['mic'], state['mic_dry'], state['mic_early'], state['mic_late']),
                          (True, 40, 20, 55))
 
-    def test_mic_reverb_is_closed_on_shutdown(self):
+    def test_mic_reverb_stops_in_idle_and_on_shutdown(self):
         self.control('mic', True)
-        self.studio.close()
+        self.mic.healthy.return_value = True
+        self.studio.idle_file = self.path.parent / 'idle'
+        self.studio.idle_file.touch()
+        self.studio.refresh()
+        self.assertTrue(self.studio.state()['idle'])
         self.mic.close.assert_called_once()
+        self.studio.idle_file.unlink()
+        self.mic.healthy.return_value = False
+        self.studio.refresh()
+        self.assertEqual(self.mic.start.call_count, 2)
+        self.studio.close()
+        self.assertEqual(self.mic.close.call_count, 2)
 
     def test_mic_start_failure_is_reported_without_stopping_audio(self):
         self.mic.start.side_effect = RuntimeError('Mikrofon fehlt')

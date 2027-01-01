@@ -66,6 +66,41 @@ test('Live works without MIDI and follows pedal, high notes and panic', async t 
     assert.equal(get('#chord').textContent, '···');
 });
 
+test('Live wraps history and follows the newest row after updates and tab changes', async t => {
+    const backend = studio();
+    const get = await open(t, backend);
+    const history = get('#history');
+    const win = history.ownerDocument.defaultView;
+    Object.defineProperty(history, 'scrollHeight', {value: 480});
+    backend.state.history = [...Array(99).fill('Cmaj7'), 'Dm7/G'];
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(win.getComputedStyle(history).flexWrap, 'wrap');
+    assert.equal(win.getComputedStyle(history).overflowY, 'auto');
+    assert.equal(history.scrollTop, 480);
+    assert.equal(get('#history [aria-current=true]').textContent, 'Dm7/G');
+    get('[data-page="tone"]').click();
+    history.scrollTop = 0;
+    get('[data-page="top"]').click();
+    assert.equal(history.scrollTop, 480);
+});
+
+test('Idle audio reduces polling and resumes without stale status', async t => {
+    const backend = studio();
+    Object.assign(backend.state, {idle: true, ready: false});
+    let calls = 0;
+    const get = await open(t, {fetch: (...args) => {
+        calls++;
+        return backend.fetch(...args);
+    }});
+    assert.match(get('#devicesLine').textContent, /Ruhemodus/);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(calls, 1);
+    Object.assign(backend.state, {idle: false, ready: true});
+    await new Promise(resolve => setTimeout(resolve, 900));
+    assert.doesNotMatch(get('#devicesLine').textContent, /Ruhemodus/);
+    assert.ok(calls >= 3);
+});
+
 test('Klang controls and reset propagate to a second tab without a reload', async t => {
     const backend = studio();
     const first = await open(t, backend);

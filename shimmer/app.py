@@ -2,6 +2,7 @@
 from contextlib import suppress
 from copy import deepcopy
 import logging
+import os
 from pathlib import Path
 import signal
 import threading
@@ -40,6 +41,8 @@ class Studio:
         self.active_in = self.active_out = ''
         self.error = ''
         self.timer = None
+        self.idle = False
+        self.idle_file = None
 
     def state(self):
         with self.lock:
@@ -50,7 +53,7 @@ class Studio:
                         mic_dry=self.cfg['mic_levels']['dry'],
                         mic_early=self.cfg['mic_levels']['early'],
                         mic_late=self.cfg['mic_levels']['late'],
-                        presets=list(self.presets), error=self.error)
+                        presets=list(self.presets), error=self.error, idle=self.idle)
 
     @property
     def levels(self):
@@ -103,10 +106,10 @@ class Studio:
                 return 'Audioausgang getrennt'
             self.engine.start(name)
             self.active_out = name
-            self.performance.revoice(self.apply)
+            self.performance.revoice(self.apply, resume=self.idle)
 
     def _mic(self):
-        if not self.cfg['mic'] or not self.active_out:
+        if not self.cfg['mic'] or (self.idle_file and self.idle_file.exists()) or not self.active_out:
             self.mic.close()
         elif not self.mic.healthy():
             self.mic.start(self.cfg['output'], self.cfg['mic_levels'])
@@ -115,6 +118,18 @@ class Studio:
 
     def refresh(self):
         with self.lock:
+            if self.idle_file and self.idle_file.exists():
+                if not self.idle:
+                    self._stop()
+                    self.mic.close()
+                    self.performance.clear()
+                    self.idle = True
+                    if not self.active_in:
+                        try:
+                            self.error = self._input() or ''
+                        except Exception as exc:
+                            self.error = str(exc)
+                return
             errors = []
             for operation in (self._input, self._output, self._mic):
                 try:
@@ -136,6 +151,7 @@ class Studio:
                         self.performance.clear()
                         self._stop()
                     errors.append(str(exc))
+            self.idle = False
             self.error = ' · '.join(errors)
 
     def _test(self):
@@ -257,6 +273,8 @@ def main():
     logging.getLogger('werkzeug').setLevel(logging.ERROR)
     stop = threading.Event()
     studio = Studio(Engine(soundfont()), CONFIG / 'midi-shimmer/settings.json')
+    if os.environ.get('SHIMMER_IDLE_FILE'):
+        studio.idle_file = Path(os.environ['SHIMMER_IDLE_FILE'])
     # Reserve the port before opening MIDI or audio devices.
     server = make_server('127.0.0.1', PORT, create_app(studio), threaded=True)
     server.timeout = .4
@@ -266,7 +284,7 @@ def main():
     def monitor():
         while not stop.is_set():
             studio.refresh()
-            stop.wait(2 if not studio.error else 5)
+            stop.wait(.2 if studio.idle else (5 if studio.error else 2))
 
     worker = threading.Thread(target=monitor, daemon=True)
     worker.start()
